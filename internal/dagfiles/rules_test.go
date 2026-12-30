@@ -79,45 +79,58 @@ func TestClassifyGitignore(t *testing.T) {
 		`star\*`,
 		`space\ `,
 		"[!a]x",
+		"scripts/**.out",
+		"[[:digit:]].txt",
+		"a/**/b/c",
+		`\é.txt`,
 	}, "\n"))
 	write(t, clone, "team/dags/sub/.gitignore", "!*.log\nlocal.txt\n")
 	write(t, clone, "team/dags/shared-ignore", "linked.txt\n")
+	write(t, clone, "closed/.gitignore", "!dags/\n!*.log\n")
 	write(t, clone, "closed/dags/.gitignore", "!keep.txt\n")
 	for _, dir := range []string{"team/dags/build", "team/dags/cache/deep", "team/dags/linked"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(clone, filepath.FromSlash(dir)), 0o750))
 	}
 
 	ignored := map[string]bool{
-		"team/dags/run.log":           true,
-		"team/dags/keep.log":          false, // A later rule decides.
-		"team/dags/sub/run.log":       false, // A deeper .gitignore decides.
-		"team/dags/sub/local.txt":     true,
-		"team/dags/local.txt":         false, // The rule applies below sub only.
-		"team/dags/out.csv":           true,
-		"team/dags/sub/out.csv":       false, // A leading slash anchors the rule.
-		"team/dags/build":             true,
-		"team/dags/build/app":         true,
-		"team/dags/sub/build":         false, // A rule for folders leaves a file alone.
-		"team/dags/data/keep.csv":     true,  // A file in an ignored folder stays ignored.
-		"team/dags/cache":             false, // A trailing /** leaves the folder itself.
-		"team/dags/cache/x.csv":       true,
-		"team/dags/cache/keep.csv":    false,
-		"team/dags/cache/deep/y.csv":  true,
-		"team/dags/docs/a.md":         true,
-		"team/dags/docs/sub/a.md":     false, // A slash anchors the rule to one level.
-		"team/dags/#hash":             true,
-		"team/dags/!bang":             true,
-		"team/dags/star*":             true,
-		"team/dags/starx":             false, // An escaped star matches itself only.
-		"team/dags/space ":            true,
-		"team/dags/bx":                true,
-		"team/dags/ax":                false,
-		"team/dags/run.tmp":           true, // A rule at the top of the repository.
-		"team/dags/secret.txt":        true, // A rule of a folder above the synced folder.
-		"team/dags/scripts/load.sh":   false,
-		"team/dags/linked/linked.txt": false, // A .gitignore that is a link is not read.
-		"closed/dags/load.sh":         true,  // The synced folder lies in an ignored folder,
-		"closed/dags/keep.txt":        true,  // which no rule below it undoes.
+		"team/dags/run.log":            true,
+		"team/dags/keep.log":           false, // A later rule decides.
+		"team/dags/sub/run.log":        false, // A deeper .gitignore decides.
+		"team/dags/sub/local.txt":      true,
+		"team/dags/local.txt":          false, // The rule applies below sub only.
+		"team/dags/out.csv":            true,
+		"team/dags/sub/out.csv":        false, // A leading slash anchors the rule.
+		"team/dags/build":              true,
+		"team/dags/build/app":          true,
+		"team/dags/sub/build":          false, // A rule for folders leaves a file alone.
+		"team/dags/data/keep.csv":      true,  // A file in an ignored folder stays ignored.
+		"team/dags/cache":              false, // A trailing /** leaves the folder itself.
+		"team/dags/cache/x.csv":        true,
+		"team/dags/cache/keep.csv":     false,
+		"team/dags/cache/deep/y.csv":   true,
+		"team/dags/docs/a.md":          true,
+		"team/dags/docs/sub/a.md":      false, // A slash anchors the rule to one level.
+		"team/dags/#hash":              true,
+		"team/dags/!bang":              true,
+		"team/dags/star*":              true,
+		"team/dags/starx":              false, // An escaped star matches itself only.
+		"team/dags/space ":             true,
+		"team/dags/bx":                 true,
+		"team/dags/ax":                 false,
+		"team/dags/scripts/a.out":      true, // A "**" inside a name is a "*".
+		"team/dags/scripts/deep/a.out": false,
+		"team/dags/1.txt":              true,
+		"team/dags/a.txt":              false,
+		"team/dags/a/b/c":              true,
+		"team/dags/a/b/x/b/c":          true,
+		"team/dags/é.txt":              true,
+		"team/dags/run.tmp":            true, // A rule at the top of the repository.
+		"team/dags/secret.txt":         true, // A rule of a folder above the synced folder.
+		"team/dags/scripts/load.sh":    false,
+		"team/dags/linked/linked.txt":  false, // A .gitignore that is a link is not read.
+		"closed/dags/load.sh":          true,  // The synced folder lies in an ignored folder,
+		"closed/dags/keep.txt":         true,  // which no rule below it undoes.
+		"closed/dags/run.log":          true,
 	}
 	if err := os.Symlink("../shared-ignore", filepath.Join(clone, "team", "dags", "linked", ".gitignore")); err != nil {
 		delete(ignored, "team/dags/linked/linked.txt")
