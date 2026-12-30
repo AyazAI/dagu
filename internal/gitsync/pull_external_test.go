@@ -1699,6 +1699,7 @@ type pullExternalTestFile struct {
 
 type pullExternalPushTest struct {
 	ctx          context.Context
+	remotePath   string
 	remoteRepo   *git.Repository
 	seedRepo     *git.Repository
 	seedPath     string
@@ -1768,6 +1769,7 @@ func newPullExternalPushTestAt(t *testing.T, syncPath string, files []pullExtern
 
 	return &pullExternalPushTest{
 		ctx:          ctx,
+		remotePath:   remotePath,
 		remoteRepo:   remoteRepo,
 		seedRepo:     seedRepo,
 		seedPath:     seedPath,
