@@ -144,6 +144,22 @@ function tabPanelId(tab: FilesTab): string {
   return `${TAB_ID_PREFIX}-panel-${tab}`;
 }
 
+/**
+ * The row of the open file: the one of the latest status, else the last
+ * one that a status had. A file stays open until the reader leaves it,
+ * also when a status read no longer lists it.
+ */
+function useHeldRow(
+  key: string | null,
+  row: SyncRow | undefined
+): SyncRow | undefined {
+  const [held, setHeld] = useState<{ key: string; row: SyncRow } | null>(null);
+  if (key && row && (held?.key !== key || held.row !== row)) {
+    setHeld({ key, row });
+  }
+  return row ?? (held && held.key === key ? held.row : undefined);
+}
+
 function isChange({ status }: SyncRow): boolean {
   return status !== SyncStatus.synced;
 }
@@ -414,10 +430,6 @@ function FilesPageBody() {
     () => new Map(syncRows.map((row) => [row.itemId, row] as const)),
     [syncRows]
   );
-  const openRow = useMemo(
-    () => syncRows.find((row) => row.item.filePath === openPath),
-    [syncRows, openPath]
-  );
   const changeCount = useMemo(
     () => syncRows.filter(isChange).length,
     [syncRows]
@@ -473,16 +485,25 @@ function FilesPageBody() {
         )[0]?.itemId,
     [filteredRows, canWrite]
   );
-  const activeId =
-    activeParam && rowByID.has(activeParam)
-      ? activeParam
-      : wide
-        ? (firstShown ?? null)
-        : null;
-  const activeRow = activeId ? rowByID.get(activeId) : undefined;
+  const activeId = activeParam ?? (wide ? (firstShown ?? null) : null);
+  // The first file that a wide window shows opens as if the reader had
+  // picked it, so that neither a status read nor a narrower window swaps it.
+  useEffect(() => {
+    if (tab === 'changes' && !activeParam && activeId) setActiveItem(activeId);
+  }, [tab, activeParam, activeId, setActiveItem]);
+  // The open file of the tab: a path under All, an item under Changes.
+  const openKey = tab === 'all' ? openPath : activeId;
+  const openRow = useHeldRow(
+    openKey && `${tab}:${openKey}`,
+    tab === 'all'
+      ? syncRows.find((row) => row.item.filePath === openPath)
+      : activeId
+        ? rowByID.get(activeId)
+        : undefined
+  );
   // A narrow window shows the open file in a dialog, so moving through the
   // rows there only moves the focus.
-  const dialogOpen = !wide && (tab === 'all' ? openPath !== null : !!activeRow);
+  const dialogOpen = !wide && (tab === 'all' ? openPath !== null : !!openRow);
 
   const activate = (itemId: string, open: boolean) => {
     if ((open || wide) && itemId !== activeId) {
@@ -806,12 +827,11 @@ function FilesPageBody() {
   // The open file of the tab: the item of Git sync at its path, else the
   // file alone. A narrow window shows it in a dialog that onClose closes.
   const filePanel = (onClose?: () => void) => {
-    const row = tab === 'all' ? openRow : activeRow;
-    if (row) {
+    if (openRow) {
       return (
         <SyncItemPanel
-          key={row.itemId}
-          row={row}
+          key={openRow.itemId}
+          row={openRow}
           remoteNode={remoteNode}
           actions={itemActions}
           refreshKey={refreshKey}
@@ -1308,7 +1328,7 @@ function FilesPageBody() {
           {...(tab === 'all' && { 'aria-describedby': undefined })}
         >
           <DialogTitle className="sr-only">
-            {tab === 'all' ? openPath : activeRow?.itemId}
+            {tab === 'all' ? openPath : openRow?.itemId}
           </DialogTitle>
           {tab === 'changes' && (
             <DialogDescription className="sr-only">
