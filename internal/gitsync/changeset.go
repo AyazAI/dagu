@@ -354,8 +354,12 @@ func (s *serviceImpl) readLocalItem(state *State, id string, read itemRead) (*lo
 	if err != nil {
 		return nil, fmt.Errorf("failed to read sync item %q: %w", id, err)
 	}
-	syncedExecutable := item.recorded != nil && item.recorded.LastSyncedExecutable
-	item.executable = isFileKind(item.kind) && executableMode(item.info.Mode(), syncedExecutable)
+	item.executable = executableFile(item.kind, item.recorded, item.info.Mode(), func() bool {
+		if item.content != nil {
+			return bytes.HasPrefix(item.content, shebang)
+		}
+		return fileStartsWithShebang(s.itemBaseDir(item.kind), filePath)
+	})
 	item.revision = fileRevision(item.hash, item.executable)
 
 	r := item.recorded
@@ -635,7 +639,7 @@ func (s *serviceImpl) planChanges(state *State, items []ItemRevision, read itemR
 		return nil, &ValidationError{Field: "items", Message: "at least one sync item is required"}
 	}
 
-	var tracked map[string][]string
+	var tracked, names map[string][]string
 	trackedPaths := func() (map[string][]string, error) {
 		if tracked != nil {
 			return tracked, nil
@@ -696,6 +700,16 @@ func (s *serviceImpl) planChanges(state *State, items []ItemRevision, read itemR
 					if p != change.repoPath || change.operation == ItemOperationDelete {
 						change.replaced = append(change.replaced, p)
 					}
+				}
+			}
+			if item.status == StatusUntracked {
+				if names == nil {
+					if names, err = s.namesInBranch(); err != nil {
+						return nil, err
+					}
+				}
+				if err := requireOwnName(names, item.id, change.repoPath, change.replaced); err != nil {
+					return nil, err
 				}
 			}
 		}
