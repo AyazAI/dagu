@@ -164,6 +164,7 @@ func (a *API) PutFile(ctx context.Context, request api.PutFileRequestObject) (ap
 	if err != nil {
 		return nil, fileError(rel, err)
 	}
+	a.filesChanged(ctx)
 	details := map[string]any{"path": rel}
 	if dagName != "" {
 		details["dag_name"] = dagName
@@ -197,6 +198,7 @@ func (a *API) DeleteFile(ctx context.Context, request api.DeleteFileRequestObjec
 		if err != nil {
 			return nil, err
 		}
+		a.filesChanged(ctx)
 		return api.DeleteFile204Response{}, nil
 	}
 	err = a.withFileLock(ctx, rel, func() error {
@@ -205,6 +207,7 @@ func (a *API) DeleteFile(ctx context.Context, request api.DeleteFileRequestObjec
 	if err != nil {
 		return nil, fileError(rel, err)
 	}
+	a.filesChanged(ctx)
 	a.logAudit(ctx, audit.CategoryDAG, "file_delete", map[string]any{"path": rel})
 	return api.DeleteFile204Response{}, nil
 }
@@ -397,6 +400,14 @@ func (a *API) fileRules(ctx context.Context) (*dagfiles.Rules, error) {
 		}
 	}
 	return dagfiles.New(a.config.Paths.DAGsDir, "", "")
+}
+
+// filesChanged tells Git sync that a file of the DAG directory was saved or
+// deleted, so that its next status shows the change.
+func (a *API) filesChanged(ctx context.Context) {
+	if a.syncService != nil {
+		a.syncService.FilesChanged(ctx)
+	}
 }
 
 // fileError returns the API error for err, an error of a request for the
