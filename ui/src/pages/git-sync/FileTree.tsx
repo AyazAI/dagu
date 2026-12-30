@@ -42,6 +42,8 @@ interface Tree {
   toggle: (path: string) => void;
   onFocus: (path: string) => void;
   onOpen: (path: string) => void;
+  /** Gives the first row the tab stop when no row has it. */
+  claimTabStop: () => void;
 }
 
 const TreeContext = React.createContext<Tree | null>(null);
@@ -124,6 +126,17 @@ export function FileTree({
     });
   }, []);
 
+  // A row that a folder closed over, or that is gone, leaves the tree with
+  // no tab stop, as does a tab stop named before the rows came.
+  const claimTabStop = React.useCallback(() => {
+    const root = treeRef.current;
+    if (!root || root.querySelector('[role="treeitem"][tabindex="0"]')) {
+      return;
+    }
+    const first = root.querySelector<HTMLElement>('[role="treeitem"]');
+    if (first?.dataset.path) setFocused(first.dataset.path);
+  }, []);
+
   const tree = React.useMemo<Tree>(
     () => ({
       remoteNode,
@@ -134,20 +147,19 @@ export function FileTree({
       toggle,
       onFocus: setFocused,
       onOpen,
+      claimTabStop,
     }),
-    [remoteNode, selected, focused, expanded, rowByPath, toggle, onOpen]
+    [
+      remoteNode,
+      selected,
+      focused,
+      expanded,
+      rowByPath,
+      toggle,
+      onOpen,
+      claimTabStop,
+    ]
   );
-
-  // A row that a folder closed over, or that is gone, leaves the tree with
-  // no tab stop: the first row takes it.
-  React.useLayoutEffect(() => {
-    const root = treeRef.current;
-    if (!root || root.querySelector('[role="treeitem"][tabindex="0"]')) {
-      return;
-    }
-    const first = root.querySelector<HTMLElement>('[role="treeitem"]');
-    if (first?.dataset.path) setFocused(first.dataset.path);
-  });
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLUListElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
@@ -248,6 +260,10 @@ function FolderRows({
       ? [...listed, ...elsewhere].sort(byFolderThenName)
       : listed;
   }, [data, folder, tree.rowByPath]);
+
+  // A folder renders its rows without the tree, so it checks the tab stop
+  // after each render.
+  React.useLayoutEffect(() => tree.claimTabStop());
 
   if (error && !data) {
     return (
