@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { ErrorCode, SyncStatus } from '@/api/v1/schema';
+import { ErrorCode, SyncStatus, type components } from '@/api/v1/schema';
 import { InlineLoadError } from '@/components/PageStates';
 import { Button } from '@/components/ui/button';
 import {
@@ -45,6 +45,8 @@ import {
 } from './sync-kind';
 import { isDeletionConflict, STATUS_POLL_MS, statusMeta } from './sync-status';
 
+type FileEntry = components['schemas']['FileEntry'];
+
 const DIFF_VIEW_KEY = 'dagu.gitSync.diffView';
 const SHORT_COMMIT = 7;
 
@@ -67,6 +69,30 @@ export type SyncItemActions = {
 
 /** What the panel shows of a file: the editor, or its difference. */
 export type PanelView = 'edit' | 'diff';
+
+/** The entry of a file in the listing of its folder, which the tree shares. */
+function useFileEntry(
+  remoteNode: string,
+  path: string,
+  read: boolean
+): FileEntry | undefined {
+  const slash = path.lastIndexOf('/');
+  const folder = slash < 0 ? '' : path.slice(0, slash);
+  const name = path.slice(slash + 1);
+  const { data } = useQuery(
+    '/files',
+    read
+      ? {
+          params: {
+            query: { remoteNode, ...(folder ? { path: folder } : {}) },
+          },
+        }
+      : null
+  );
+  return data?.entries.find(
+    (entry: FileEntry) => entry.type === 'file' && entry.name === name
+  );
+}
 
 function readDiffView(): DiffView {
   try {
@@ -129,19 +155,31 @@ export function SyncItemPanel({
     deleted,
     ...actions,
   });
-  const editable = kind === 'file' && status !== SyncStatus.missing && !deleted;
-  const [panelView, setPanelView] = React.useState<PanelView>(
-    editable ? defaultView : 'diff'
+  const here = status !== SyncStatus.missing && !deleted;
+  // Git sync takes every YAML file for a DAG. The listing of the DAG
+  // directory names the files that Dagu loads as one; every other file
+  // there is edited here.
+  const entry = useFileEntry(
+    remoteNode,
+    item.filePath,
+    here && (kind === 'dag' || kind === 'file')
   );
+  const editable =
+    here && (kind === 'file' || (entry !== undefined && !entry.dag));
+  const [panelView, setPanelView] = React.useState<PanelView>(defaultView);
   const editing = editable && panelView === 'edit';
   // The editor stays once opened, so that its draft outlives a look at the
   // difference.
-  const [editorOpened, setEditorOpened] = React.useState(editing);
-  const edit = () => {
-    setPanelView('edit');
-    setEditorOpened(true);
+  const [keepEditor, setKeepEditor] = React.useState(false);
+  const showDiff = () => {
+    if (editing) setKeepEditor(true);
+    setPanelView('diff');
   };
-  const page = status === SyncStatus.missing ? null : ownPage(kind, itemId);
+  const page = !here
+    ? null
+    : entry?.dag
+      ? { to: `/dags/${encodeURIComponent(entry.dag)}`, label: 'Open the DAG' }
+      : ownPage(kind, itemId);
   // The status tracks no hash of an untracked or conflicting file, so the
   // file follows the status poll to show edits made since.
   const { data, error, mutate } = useQuery(
@@ -192,7 +230,7 @@ export function SyncItemPanel({
             value="edit"
             groupValue={panelView}
             className="h-6 px-2"
-            onClick={edit}
+            onClick={() => setPanelView('edit')}
           >
             {ts('Edit')}
           </ToggleButton>
@@ -200,7 +238,7 @@ export function SyncItemPanel({
             value="diff"
             groupValue={panelView}
             className="h-6 px-2"
-            onClick={() => setPanelView('diff')}
+            onClick={showDiff}
           >
             {ts('Diff')}
           </ToggleButton>
@@ -306,7 +344,7 @@ export function SyncItemPanel({
         </div>
       </header>
       {!editing && <div className="min-h-0 flex-1 overflow-auto">{body}</div>}
-      {editorOpened && (
+      {editable && (editing || keepEditor) && (
         <div hidden={!editing} className="min-h-0 flex-1">
           <FileEditor
             path={item.filePath}

@@ -136,6 +136,7 @@ function withBaseConfig(diff: { data?: unknown; error?: unknown }) {
     if (path === '/sync/items/{itemId}/diff') {
       return { ...diff, mutate: vi.fn() };
     }
+    if (path === '/files') return { data: mocks.files, mutate: vi.fn() };
     return config;
   });
 }
@@ -457,6 +458,41 @@ describe('FilesPage', () => {
     expect(
       within(tree).getByRole('treeitem', { name: 'jp.yaml' })
     ).toBeVisible();
+  });
+
+  // Git sync takes every YAML file for a DAG; the listing knows better.
+  it.each([
+    ['scripts/config.yaml', undefined, true],
+    ['etl.yaml', 'etl', false],
+  ])('edits %s here unless Dagu loads it as a DAG', (filePath, dag, edited) => {
+    const itemId = filePath.replace(/\.yaml$/, '');
+    mocks.useQuery('/sync/status').data.items.push({
+      itemId,
+      filePath,
+      displayName: filePath,
+      status: SyncStatus.modified,
+      kind: SyncItemKind.dag,
+    });
+    mocks.files = {
+      entries: [
+        {
+          name: filePath.split('/').pop(),
+          type: 'file',
+          size: 9,
+          ignored: false,
+          dag,
+        },
+      ],
+    };
+    renderPage(`?item=${encodeURIComponent(itemId)}`);
+
+    const panel = screen.getByRole('dialog', { name: itemId });
+    expect(within(panel).queryByRole('button', { name: 'Edit' }) !== null).toBe(
+      edited
+    );
+    const link = within(panel).queryByRole('link', { name: 'Open the DAG' });
+    if (edited) expect(link).not.toBeInTheDocument();
+    else expect(link).toHaveAttribute('href', '/dags/etl');
   });
 
   it('adds no file where the files are read-only', async () => {

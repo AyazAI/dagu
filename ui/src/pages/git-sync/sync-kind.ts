@@ -83,8 +83,8 @@ export function createSyncKindCounts(): Record<SyncKind, number> {
 
 /**
  * The page that edits an item of a kind that has one, and the name of the
- * link to it. Supporting files, attachments and A2A publishing files have
- * none.
+ * link to it. A DAG is not named here, since git sync takes every YAML file
+ * for one. Supporting files, attachments and A2A publishing files have none.
  */
 export function ownPage(
   kind: SyncKind,
@@ -92,11 +92,6 @@ export function ownPage(
 ): { to: string; label: string } | null {
   const [folder = '', name = ''] = itemId.split('/');
   switch (kind) {
-    case 'dag':
-      return {
-        to: `/dags/${encodeURIComponent(itemId)}`,
-        label: 'Open the DAG',
-      };
     case 'doc':
       return {
         to: `/wiki/${encodeWikiPagePathForURL(itemId.slice(folder.length + 1))}`,

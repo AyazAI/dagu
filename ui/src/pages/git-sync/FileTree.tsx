@@ -342,14 +342,15 @@ function TreeRow({
   const active = !node.dir && tree.selected === node.path;
   const row = tree.rowByPath.get(node.path);
   const changed = row && row.status !== SyncStatus.synced ? row : undefined;
+  // The listing, not git sync, knows which file is a DAG.
   const Icon = node.dir
     ? open
       ? FolderOpen
       : Folder
-    : row
-      ? syncKindIcons[row.kind]
-      : node.dag
-        ? Network
+    : node.dag
+      ? Network
+      : row && row.kind !== 'dag' && row.kind !== 'file'
+        ? syncKindIcons[row.kind]
         : FileText;
   const name = [
     node.name,
