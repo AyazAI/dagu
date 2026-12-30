@@ -3,7 +3,7 @@
 
 import { defineMessages } from '@/features/workflow-workspace/messages/define';
 
-/** The static messages of the Git Sync page and its settings. */
+/** The static messages of the Files page and its Git sync settings. */
 export const gitSyncMessages = defineMessages({
   en: {
     'Loading the settings...': 'Loading the settings...',
