@@ -677,11 +677,12 @@ function FilesPageBody() {
     }
   };
 
-  // A new file opens once Git sync knows it, so that its panel stays.
+  // A new file opens once Git sync knows it, so that its panel stays. The
+  // guard asks about a draft of the open file only then.
   const handleFileAdded = async (path: string) => {
     setAddingFile(false);
     await Promise.all([mutateStatus(), refreshQueries('/files')]);
-    setOpenPath(path);
+    openFile(path);
   };
 
   const handleFileDeleted = () => {
@@ -1276,7 +1277,7 @@ function FilesPageBody() {
                     <Button
                       variant="outline"
                       size="xs"
-                      onClick={() => guard(() => setAddingFile(true))}
+                      onClick={() => setAddingFile(true)}
                     >
                       <Plus />
                       {ts('Add file')}

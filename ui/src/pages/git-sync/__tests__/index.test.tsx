@@ -617,6 +617,38 @@ describe('FilesPage', () => {
     expect(screen.getByRole('dialog', { name: itemID })).toBeVisible();
   });
 
+  it('asks about a draft when a new file opens, not before Add file', async () => {
+    const user = userEvent.setup();
+    stubWide();
+    withoutSync();
+    mocks.files = {
+      entries: [
+        { name: 'a.sh', type: 'file', size: 9, ignored: false },
+        { name: 'b.sh', type: 'file', size: 9, ignored: false },
+      ],
+    };
+    const withoutContent = mocks.useQuery.getMockImplementation()!;
+    mocks.useQuery.mockImplementation((path: string) =>
+      path === '/files/content'
+        ? { data: mocks.content, mutate: vi.fn() }
+        : withoutContent(path)
+    );
+    renderPage('?path=a.sh', WEATHER);
+    await user.type(
+      await screen.findByRole('textbox', { name: 'a.sh' }),
+      'echo mine'
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Add file' }));
+    const adding = screen.getByRole('dialog', { name: 'Add file' });
+    await user.click(within(adding).getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByText('b.sh'));
+
+    expect(
+      await screen.findByRole('dialog', { name: 'Leave without saving?' })
+    ).toBeVisible();
+  });
+
   it('reads no folder to show a supporting file under Changes', () => {
     renderPage(`?item=${encodeURIComponent(itemID)}`);
 
