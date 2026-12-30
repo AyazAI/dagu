@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   files: { entries: [] as unknown[] },
   // The text of an open file.
   content: { content: 'echo one\n', hash: 'one', size: 9 },
+  mutate: vi.fn(),
   mutateConfig: vi.fn(),
   mutateStatus: vi.fn(),
   post: vi.fn(),
@@ -57,6 +58,11 @@ vi.mock('@/components/ui/error-modal', () => ({
 
 vi.mock('@/components/ui/simple-toast', () => ({
   useSimpleToast: () => ({ showToast: mocks.showToast }),
+}));
+
+vi.mock('swr', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('swr')>()),
+  useSWRConfig: () => ({ mutate: mocks.mutate }),
 }));
 
 // Monaco does not run in jsdom; a text area takes its place.
@@ -648,6 +654,38 @@ describe('FilesPage', () => {
       await screen.findByRole('dialog', { name: 'Leave without saving?' })
     ).toBeVisible();
   });
+
+  it.each([
+    [
+      'a pull',
+      '',
+      async (user: ReturnType<typeof userEvent.setup>) =>
+        user.click(screen.getByRole('button', { name: 'Pull' })),
+    ],
+    [
+      'a discard',
+      `?item=${encodeURIComponent(itemID)}`,
+      async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(
+          screen.getByRole('button', { name: 'Discard changes' })
+        );
+        await user.click(screen.getByRole('button', { name: 'Discard' }));
+      },
+    ],
+  ])(
+    'reads the open folders and file again after %s',
+    async (_, search, run) => {
+      const user = userEvent.setup();
+      renderPage(search);
+
+      await run(user);
+
+      await waitFor(() => expect(mocks.mutate).toHaveBeenCalled());
+      const [read] = mocks.mutate.mock.calls[0];
+      expect(read(['', '/files', {}])).toBe(true);
+      expect(read(['', '/files/content', {}])).toBe(true);
+    }
+  );
 
   it('reads no folder to show a supporting file under Changes', () => {
     renderPage(`?item=${encodeURIComponent(itemID)}`);

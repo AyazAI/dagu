@@ -297,9 +297,20 @@ function FilesPageBody() {
   const pushEnabled = !!config?.pushEnabled;
   const canPublish = canWrite && pushEnabled;
 
+  // Reads again what was read of the requests at paths, such as the
+  // folders, which nothing polls.
+  const refreshQueries = (...paths: string[]) =>
+    mutate((key) => Array.isArray(key) && paths.includes(String(key[1])));
+
+  // Reads again what an action on the files can change: the status, the
+  // open folders and the open file. A draft in the editor stays, on the
+  // version that it was typed on.
+  const reloadFiles = () =>
+    Promise.all([mutateStatus(), refreshQueries('/files', '/files/content')]);
+
   const reconcile = useSyncReconcile({
     remoteNode,
-    onSuccess: () => mutateStatus(),
+    onSuccess: () => void reloadFiles(),
   });
 
   const typeFilter = parseSyncKind(searchParams.get('type'));
@@ -654,24 +665,17 @@ function FilesPageBody() {
       showError(err instanceof Error ? err.message : 'Pull failed');
     } finally {
       setIsPulling(false);
-      // A failed pull records its error in the status.
-      void mutateStatus();
+      // A pull changes files, and a failed one records its error in the
+      // status.
+      void reloadFiles();
     }
   };
-
-  // Reads again what was read of the requests at paths, such as the
-  // folders, which nothing polls.
-  const refreshQueries = (...paths: string[]) =>
-    mutate((key) => Array.isArray(key) && paths.includes(String(key[1])));
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
     setRefreshKey((key) => key + 1);
     try {
-      await Promise.all([
-        mutateStatus(),
-        refreshQueries('/files', '/files/content'),
-      ]);
+      await reloadFiles();
     } finally {
       setIsRefreshing(false);
     }
@@ -784,7 +788,7 @@ function FilesPageBody() {
         showError(response.error.message || 'Discard failed');
       } else {
         showToast(ts('Discarded changes to {item}', { item: itemId }));
-        mutateStatus();
+        void reloadFiles();
       }
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Discard failed');
