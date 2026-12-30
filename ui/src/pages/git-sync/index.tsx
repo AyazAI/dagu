@@ -38,6 +38,7 @@ import {
   useIsAdmin,
 } from '@/contexts/AuthContext';
 import { useNamespaceLabel, useNamespaces } from '@/contexts/NamespaceContext';
+import { FilePanel } from '@/features/files/FilePanel';
 import {
   SettingsLeaveGuardProvider,
   useSettingsLeaveGuard,
@@ -82,7 +83,6 @@ import { BatchDeleteDialog } from './BatchDeleteDialog';
 import { CleanupDialog } from './CleanupDialog';
 import { DeleteDialog } from './DeleteDialog';
 import { DeleteMissingDialog } from './DeleteMissingDialog';
-import { FilePanel } from './FilePanel';
 import { FileTree } from './FileTree';
 import { ForgetDialog } from './ForgetDialog';
 import { MoveDialog } from './MoveDialog';

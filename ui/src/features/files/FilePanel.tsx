@@ -4,10 +4,10 @@
 import { FileText, X } from 'lucide-react';
 import type { ReactElement } from 'react';
 import { IconButton } from '@/components/ui/icon-button';
-import { FileEditor, type FileEditorProps } from '@/features/files/FileEditor';
 import { useI18n } from '@/i18n/I18nProvider';
+import { FileEditor, type FileEditorProps } from './FileEditor';
 
-/** A file that Git sync does not track, named and open in the editor. */
+/** A file of the DAG directory, named and open in the editor. */
 export function FilePanel({
   onClose,
   ...editor
