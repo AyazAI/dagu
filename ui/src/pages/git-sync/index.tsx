@@ -119,8 +119,6 @@ const ALL_KINDS = 'all';
 // The tabs of the files, and the prefix of their DOM ids.
 type FilesTab = 'changes' | 'all';
 const TAB_ID_PREFIX = 'files';
-// The keys of the folder listings and file texts in the SWR cache.
-const FILE_QUERY_PATHS = ['/files', '/files/content'];
 
 // The names a default commit message lists before it counts the rest.
 const NAMED_IN_MESSAGE = 3;
@@ -636,17 +634,19 @@ function FilesPageBody() {
     }
   };
 
-  // The folders and the files read so far, which nothing polls.
-  const refreshFiles = () =>
-    mutate(
-      (key) => Array.isArray(key) && FILE_QUERY_PATHS.includes(String(key[1]))
-    );
+  // Reads again what was read of the requests at paths, such as the
+  // folders, which nothing polls.
+  const refreshQueries = (...paths: string[]) =>
+    mutate((key) => Array.isArray(key) && paths.includes(String(key[1])));
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
     setRefreshKey((key) => key + 1);
     try {
-      await Promise.all([mutateStatus(), refreshFiles()]);
+      await Promise.all([
+        mutateStatus(),
+        refreshQueries('/files', '/files/content'),
+      ]);
     } finally {
       setIsRefreshing(false);
     }
@@ -655,13 +655,13 @@ function FilesPageBody() {
   // A new file opens once Git sync knows it, so that its panel stays.
   const handleFileAdded = async (path: string) => {
     setAddingFile(false);
-    await Promise.all([mutateStatus(), refreshFiles()]);
+    await Promise.all([mutateStatus(), refreshQueries('/files')]);
     setOpenPath(path);
   };
 
   const handleFileDeleted = () => {
     void mutateStatus();
-    void refreshFiles();
+    void refreshQueries('/files');
     if (tab === 'all') setOpenPath(null);
   };
 
