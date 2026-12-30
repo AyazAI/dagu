@@ -2319,7 +2319,7 @@ func (s *serviceImpl) Publish(ctx context.Context, dagID, message string, force 
 			}
 		}
 	}
-	if err := s.requireOwnNames(state, []string{dagID}); err != nil {
+	if err := s.requireNewFiles(state, []string{dagID}); err != nil {
 		return nil, err
 	}
 
@@ -2402,7 +2402,7 @@ func (s *serviceImpl) PublishAll(ctx context.Context, message string, dagIDs []s
 	if err := s.openClone(state); err != nil {
 		return nil, err
 	}
-	if err := s.requireOwnNames(state, publishTargets); err != nil {
+	if err := s.requireNewFiles(state, publishTargets); err != nil {
 		return nil, err
 	}
 
