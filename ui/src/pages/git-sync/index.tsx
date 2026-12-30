@@ -242,8 +242,12 @@ function FilesPageBody() {
         query: { remoteNode },
       },
     },
-    // Nothing changes while Git sync is off.
-    { refreshInterval: (latest) => (latest?.enabled ? STATUS_POLL_MS : 0) }
+    // Nothing changes while Git sync is off. A status not read yet is read
+    // again, since only it says whether Git sync is on.
+    {
+      refreshInterval: (latest) =>
+        latest?.enabled === false ? 0 : STATUS_POLL_MS,
+    }
   );
 
   // Fetch sync config

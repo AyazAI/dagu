@@ -429,7 +429,7 @@ describe('FilesPage', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('reads the status again only while Git sync is on', () => {
+  it('stops reading the status once it says Git sync is off', () => {
     withoutSync();
     renderPage('', WEATHER);
 
@@ -438,6 +438,7 @@ describe('FilesPage', () => {
     )!;
     expect(options.refreshInterval({ enabled: false })).toBe(0);
     expect(options.refreshInterval({ enabled: true })).toBe(STATUS_POLL_MS);
+    expect(options.refreshInterval(undefined)).toBe(STATUS_POLL_MS);
   });
 
   it('shows what else Git sync syncs under All', async () => {
