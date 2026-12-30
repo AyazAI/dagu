@@ -115,7 +115,7 @@ Most targets also take [`namespace` and `library`](#namespaces).
 | `workbook` | Whoever can write DAGs, since the path can name any file that the server can read |
 | `upgrade` | Role `admin` |
 | `connections`, `connection` | Role `viewer` or higher in the namespace. The tools of a connection need `developer` or higher. |
-| `sync`, `sync_item` | Whoever can read the page of Git sync. The text of a [new file](102-namespaces.md#new-files) needs the right to edit DAGs. |
+| `sync`, `sync_item` | Whoever can read the page of Git sync. The text of a file that was never synced, such as a [new file](102-namespaces.md#new-files), needs the right to edit DAGs. |
 
 ## Calling the tool
 

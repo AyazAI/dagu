@@ -280,6 +280,9 @@ type SyncItemDiff struct {
 	// base of a merge of the local and remote versions. It is nil when the
 	// clone lacks that commit.
 	BaseContent *string `json:"baseContent,omitempty"`
+	// NeverSynced reports that the item was never in sync with the remote,
+	// so that its local text may be one that no one has published.
+	NeverSynced bool `json:"neverSynced,omitempty"`
 }
 
 const (
@@ -3566,6 +3569,7 @@ func (s *serviceImpl) GetSyncItemDiff(ctx context.Context, itemID string) (*Sync
 		RemoteDeleted: itemState.RemoteDeleted,
 		Revision:      RevisionDeleted,
 		Conflict:      itemState.inConflict(),
+		NeverSynced:   itemState.neverSynced(),
 	}
 	if local != nil {
 		diff.Revision = local.revision
