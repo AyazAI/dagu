@@ -3558,7 +3558,7 @@ func (s *serviceImpl) GetSyncItemDiff(ctx context.Context, itemID string) (*Sync
 	}
 	// The diff leaves a binary file's content out, so only a text file is
 	// read whole. A binary file's revision comes from the status scan's
-	// hash while the file is as that scan saw it, since the git sync page
+	// hash while the file is as that scan saw it, since the Files page
 	// reads the diff on every poll.
 	local, err := s.readLocalItem(state, itemID, readText)
 	if err != nil {
