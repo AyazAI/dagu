@@ -19,9 +19,7 @@ import { useI18n } from '@/i18n/I18nProvider';
  * What stands in the way of a save: another version of the file, with its
  * text when it is text, or no file at all.
  */
-export type Clash =
-  | { kind: 'changed'; theirs?: string; mine: string }
-  | { kind: 'deleted'; mine: string };
+export type Clash = { kind: 'changed'; theirs?: string } | { kind: 'deleted' };
 
 /**
  * Shows the version of a file that another save left beside the text of the
@@ -31,11 +29,14 @@ export type Clash =
 export function ClashDialog({
   path,
   clash,
+  mine,
   onKeepMine,
   onTakeTheirs,
 }: {
   path: string;
   clash: Clash | null;
+  /** The text of the reader. */
+  mine: string;
   /** Keeps the text of the reader, which the next save writes. */
   onKeepMine: () => void;
   /** Drops the text of the reader for the version on the server. */
@@ -80,7 +81,7 @@ export function ClashDialog({
         {clash && theirs !== undefined && (
           <TextDiffView
             original={theirs}
-            modified={clash.mine}
+            modified={mine}
             originalTitle={ts('Saved version')}
             modifiedTitle={ts('Your changes')}
             split={split}

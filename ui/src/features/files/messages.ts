@@ -17,7 +17,6 @@ export const fileMessages = defineMessages({
     'Discard my changes': 'Discard my changes',
     'Use the saved version': 'Use the saved version',
     'Keep my changes': 'Keep my changes',
-    'Saved {path}': 'Saved {path}',
     'Someone saved {path} after you opened it, so it was not deleted. Its new version shows now.':
       'Someone saved {path} after you opened it, so it was not deleted. Its new version shows now.',
     'Only people who may edit DAGs can open the text of files.':
@@ -50,7 +49,6 @@ export const fileMessages = defineMessages({
     'Discard my changes': '放弃我的更改',
     'Use the saved version': '使用已保存版本',
     'Keep my changes': '保留我的更改',
-    'Saved {path}': '已保存 {path}',
     'Someone saved {path} after you opened it, so it was not deleted. Its new version shows now.':
       '在您打开 {path} 后，有人保存了它，因此未删除。现在显示的是其新版本。',
     'Only people who may edit DAGs can open the text of files.':
@@ -83,7 +81,6 @@ export const fileMessages = defineMessages({
     'Discard my changes': '自分の変更を破棄',
     'Use the saved version': '保存済みバージョンを使う',
     'Keep my changes': '自分の変更を残す',
-    'Saved {path}': '{path} を保存しました',
     'Someone saved {path} after you opened it, so it was not deleted. Its new version shows now.':
       '{path} を開いた後に誰かが保存したため、削除しませんでした。新しいバージョンを表示しています。',
     'Only people who may edit DAGs can open the text of files.':
@@ -116,7 +113,6 @@ export const fileMessages = defineMessages({
     'Discard my changes': 'Meine Änderungen verwerfen',
     'Use the saved version': 'Gespeicherte Fassung verwenden',
     'Keep my changes': 'Meine Änderungen behalten',
-    'Saved {path}': '{path} gespeichert',
     'Someone saved {path} after you opened it, so it was not deleted. Its new version shows now.':
       'Jemand hat {path} gespeichert, nachdem du die Datei geöffnet hast, daher wurde sie nicht gelöscht. Jetzt wird ihre neue Fassung gezeigt.',
     'Only people who may edit DAGs can open the text of files.':
@@ -149,7 +145,6 @@ export const fileMessages = defineMessages({
     'Discard my changes': 'Abandonner mes modifications',
     'Use the saved version': 'Utiliser la version enregistrée',
     'Keep my changes': 'Garder mes modifications',
-    'Saved {path}': '{path} enregistré',
     'Someone saved {path} after you opened it, so it was not deleted. Its new version shows now.':
       'Quelqu’un a enregistré {path} après que vous l’avez ouvert, il n’a donc pas été supprimé. Sa nouvelle version s’affiche maintenant.',
     'Only people who may edit DAGs can open the text of files.':

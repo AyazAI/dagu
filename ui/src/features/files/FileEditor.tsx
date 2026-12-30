@@ -8,7 +8,6 @@ import type { components } from '@/api/v1/schema';
 import { PageLoading } from '@/components/PageStates';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { useSimpleToast } from '@/components/ui/simple-toast';
 import { AppBarContext } from '@/contexts/AppBarContext';
 import { useCanWrite } from '@/contexts/AuthContext';
 import { useLeaveGuardHost } from '@/contexts/LeaveGuardHostContext';
@@ -80,7 +79,6 @@ function FileEditorBody({
 }): React.ReactElement {
   const { ts } = useI18n();
   const client = useClient();
-  const { showToast } = useSimpleToast();
   const canEdit = useCanWrite();
 
   const config = useQuery('/sync/config', {
@@ -159,16 +157,16 @@ function FileEditorBody({
 
   const params = { query: { remoteNode, path } };
 
-  // Reads the version that stands in the way of a write of mine.
-  const findClash = async (mine: string) => {
+  // Reads the version that stands in the way of a write of the draft.
+  const findClash = async () => {
     const { data, error, response } = await client.GET('/files/content', {
       params,
     });
     if (response.status === 404) {
-      setClash({ kind: 'deleted', mine });
+      setClash({ kind: 'deleted' });
     } else if (data) {
       await query.mutate(data, { revalidate: false });
-      setClash({ kind: 'changed', theirs: data.content, mine });
+      setClash({ kind: 'changed', theirs: data.content });
     } else {
       setFailure(
         getQueryErrorMessage(error, ts('The file could not be read.'))
@@ -190,7 +188,7 @@ function FileEditorBody({
         },
       });
       if (response.status === 409) {
-        await findClash(current.text);
+        await findClash();
         return;
       }
       if (!data) {
@@ -213,7 +211,6 @@ function FileEditorBody({
           ? { text: latest.text, base: data.hash }
           : null
       );
-      showToast(ts('Saved {path}', { path }));
       onSaved?.();
     } catch (error) {
       setFailure(getQueryErrorMessage(error, ts('The file was not saved.')));
@@ -259,12 +256,16 @@ function FileEditorBody({
     }
   };
 
+  // The draft, with what was typed while the refused save ran, now
+  // replaces the version that stood in its way.
   const keepMine = () => {
-    if (!clash) return;
-    setDraft({
-      text: clash.mine,
-      base: clash.kind === 'changed' ? file?.hash : undefined,
-    });
+    const mine = draftRef.current;
+    if (clash && mine) {
+      setDraft({
+        text: mine.text,
+        base: clash.kind === 'changed' ? file?.hash : undefined,
+      });
+    }
     setClash(null);
   };
 
@@ -284,10 +285,9 @@ function FileEditorBody({
     const offered = stored.draft;
     if (!offered || !file || text === undefined) return;
     stored.discard();
-    if (offered.baseSha256 === file.hash) {
-      setDraft({ text: offered.text, base: file.hash });
-    } else {
-      setClash({ kind: 'changed', theirs: text, mine: offered.text });
+    setDraft({ text: offered.text, base: offered.baseSha256 });
+    if (offered.baseSha256 !== file.hash) {
+      setClash({ kind: 'changed', theirs: text });
     }
   };
 
@@ -447,6 +447,7 @@ function FileEditorBody({
       <ClashDialog
         path={path}
         clash={clash}
+        mine={shown ?? ''}
         onKeepMine={keepMine}
         onTakeTheirs={takeTheirs}
       />

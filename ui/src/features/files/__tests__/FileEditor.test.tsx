@@ -21,6 +21,8 @@ const server = vi.hoisted(() => ({
   pushEnabled: true,
   files: new Map<string, StoredFile>(),
   saves: 0,
+  // A save waits for this, when set, before the server reads the file.
+  hold: null as Promise<void> | null,
 }));
 
 function reply(status: number, data?: unknown) {
@@ -48,6 +50,7 @@ const client = {
     _: string,
     init: Init & { body: { content: string; hash?: string } }
   ) => {
+    await server.hold;
     const name = init.params.query.path ?? '';
     const file = server.files.get(name);
     if (file ? init.body.hash !== file.hash : init.body.hash) return reply(409);
@@ -86,10 +89,6 @@ vi.mock('@/contexts/AuthContext', () => ({
 
 vi.mock('@/contexts/UserPreference', () => ({
   useResolvedTheme: () => 'light',
-}));
-
-vi.mock('@/components/ui/simple-toast', () => ({
-  useSimpleToast: () => ({ showToast: vi.fn() }),
 }));
 
 // Monaco does not run in jsdom; a text area takes its place.
@@ -141,6 +140,7 @@ beforeEach(() => {
   server.pushEnabled = true;
   server.files.clear();
   server.saves = 0;
+  server.hold = null;
 });
 
 describe('FileEditor', () => {
@@ -173,6 +173,37 @@ describe('FileEditor', () => {
     await waitFor(() =>
       expect(server.files.get('scripts/load.sh')?.content).toBe(
         'echo one\necho mine'
+      )
+    );
+  });
+
+  it('keeps the text typed while a refused save ran', async () => {
+    const user = userEvent.setup();
+    put('scripts/load.sh', 'echo one\n');
+    renderEditor('scripts/load.sh');
+
+    const editor = await screen.findByRole('textbox', {
+      name: 'scripts/load.sh',
+    });
+    await user.type(editor, 'echo two');
+    let release = () => {};
+    server.hold = new Promise((resolve) => (release = resolve));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.type(editor, ' three');
+    put('scripts/load.sh', 'echo theirs\n');
+    release();
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'scripts/load.sh changed on the server',
+    });
+    expect(dialog).toHaveTextContent('echo two three');
+    server.hold = null;
+    await user.click(screen.getByRole('button', { name: 'Keep my changes' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(server.files.get('scripts/load.sh')?.content).toBe(
+        'echo one\necho two three'
       )
     );
   });
