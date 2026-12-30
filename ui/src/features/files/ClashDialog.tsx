@@ -17,14 +17,16 @@ import { useI18n } from '@/i18n/I18nProvider';
 
 /**
  * What stands in the way of a save: another version of the file, with its
- * text when it is text, or no file at all.
+ * hash and its text when it is text, or no file at all.
  */
-export type Clash = { kind: 'changed'; theirs?: string } | { kind: 'deleted' };
+export type Clash =
+  | { kind: 'changed'; hash: string; theirs?: string }
+  | { kind: 'deleted' };
 
 /**
  * Shows the version of a file that another save left beside the text of the
- * reader, who keeps one of them. Nothing is lost by closing it: the text of
- * the reader stays in the editor.
+ * reader, who keeps one of them. Closing it decides nothing: the text of the
+ * reader stays in the editor, and its next save asks again.
  */
 export function ClashDialog({
   path,
@@ -32,6 +34,7 @@ export function ClashDialog({
   mine,
   onKeepMine,
   onTakeTheirs,
+  onClose,
 }: {
   path: string;
   clash: Clash | null;
@@ -41,6 +44,7 @@ export function ClashDialog({
   onKeepMine: () => void;
   /** Drops the text of the reader for the version on the server. */
   onTakeTheirs: () => void;
+  onClose: () => void;
 }): ReactElement {
   const { ts } = useI18n();
   const [split, setSplit] = useState(true);
@@ -48,7 +52,7 @@ export function ClashDialog({
   const theirs = clash?.kind === 'changed' ? clash.theirs : undefined;
 
   return (
-    <Dialog open={!!clash} onOpenChange={(open) => !open && onKeepMine()}>
+    <Dialog open={!!clash} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         hideCloseButton
         className="flex max-h-[85vh] max-w-5xl flex-col gap-0 overflow-hidden p-0"
