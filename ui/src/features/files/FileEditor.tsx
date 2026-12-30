@@ -87,9 +87,11 @@ function FileEditorBody({
   // The server refuses writes while Git sync only pulls.
   const pullOnly = !!config.data?.enabled && !config.data.pushEnabled;
   // The text of a file needs the right to edit DAGs, as it may hold a password.
+  // The editor shows a failed read itself.
   const query = useQuery(
     '/files/content',
-    canEdit ? { params: { query: { remoteNode, path } } } : null
+    canEdit ? { params: { query: { remoteNode, path } } } : null,
+    { onError: () => undefined }
   );
   const file = query.data;
 

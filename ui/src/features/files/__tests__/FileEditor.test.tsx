@@ -27,16 +27,15 @@ const server = vi.hoisted(() => ({
   canEdit: true,
   pushEnabled: true,
   files: new Map<string, StoredFile>(),
+  // Paths whose read the server refuses, with its message.
+  refused: new Map<string, string>(),
   saves: 0,
   // A save waits for this, when set, before the server reads the file.
   hold: null as Promise<void> | null,
 }));
 
-function reply(status: number, data?: unknown) {
-  const error =
-    status >= 400
-      ? { code: String(status), message: `HTTP ${status}` }
-      : undefined;
+function reply(status: number, data?: unknown, message = `HTTP ${status}`) {
+  const error = status >= 400 ? { code: String(status), message } : undefined;
   return { data, error, response: new Response(null, { status }) };
 }
 
@@ -50,7 +49,10 @@ const client = {
         pushEnabled: server.pushEnabled,
       });
     }
-    const file = server.files.get(init.params.query.path ?? '');
+    const name = init.params.query.path ?? '';
+    const refusal = server.refused.get(name);
+    if (refusal) return reply(400, undefined, refusal);
+    const file = server.files.get(name);
     return file ? reply(200, { ...file }) : reply(404);
   },
   PUT: async (
@@ -82,12 +84,16 @@ const client = {
 
 vi.mock('@/hooks/api', () => ({
   useClient: () => client,
-  useQuery: (path: string, init: Init | null) =>
-    useSWR(init && [path, JSON.stringify(init)], async () => {
-      const { data, error } = await client.GET(path, init!);
-      if (error) throw error;
-      return data;
-    }),
+  useQuery: (path: string, init: Init | null, options?: object) =>
+    useSWR(
+      init && [path, JSON.stringify(init)],
+      async () => {
+        const { data, error } = await client.GET(path, init!);
+        if (error) throw error;
+        return data;
+      },
+      options
+    ),
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -120,6 +126,7 @@ vi.mock('../FileTextEditor', () => ({
   ),
 }));
 
+import { QueryFeedback } from '@/components/QueryFeedback';
 import { FileEditor } from '../FileEditor';
 
 // Reads every query again, as the Refresh of the page does.
@@ -134,10 +141,12 @@ function Refresher() {
 function renderEditor(path: string) {
   render(
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-      <MemoryRouter>
-        <Refresher />
-        <FileEditor path={path} />
-      </MemoryRouter>
+      <QueryFeedback>
+        <MemoryRouter>
+          <Refresher />
+          <FileEditor path={path} />
+        </MemoryRouter>
+      </QueryFeedback>
     </SWRConfig>
   );
 }
@@ -156,6 +165,7 @@ beforeEach(() => {
   server.canEdit = true;
   server.pushEnabled = true;
   server.files.clear();
+  server.refused.clear();
   server.saves = 0;
   server.hold = null;
 });
@@ -306,6 +316,16 @@ describe('FileEditor', () => {
       })
     ).toHaveTextContent('echo newest');
     expect(server.files.get('scripts/load.sh')?.content).toBe('echo newest\n');
+  });
+
+  it('shows a refused read once, as the server words it', async () => {
+    const refusal =
+      'Scripts/load.sh is spelled otherwise on disk, as scripts/load.sh; use that path';
+    server.refused.set('Scripts/load.sh', refusal);
+    renderEditor('Scripts/load.sh');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+    expect(screen.getAllByText(refusal)).toHaveLength(1);
   });
 
   it('shows only the size of a file over 1 MB', async () => {

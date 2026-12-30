@@ -233,14 +233,19 @@ function FolderRows({
 }): React.ReactElement {
   const { ts } = useI18n();
   const tree = React.useContext(TreeContext)!;
-  const { data, error, mutate } = useQuery('/files', {
-    params: {
-      query: {
-        remoteNode: tree.remoteNode,
-        ...(folder ? { path: folder } : {}),
+  // The folder shows a failed read itself.
+  const { data, error, mutate } = useQuery(
+    '/files',
+    {
+      params: {
+        query: {
+          remoteNode: tree.remoteNode,
+          ...(folder ? { path: folder } : {}),
+        },
       },
     },
-  });
+    { onError: () => undefined }
+  );
 
   const nodes = React.useMemo(() => {
     if (!data) return [];
