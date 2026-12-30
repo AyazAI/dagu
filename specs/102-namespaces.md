@@ -407,7 +407,11 @@ with its query.
   `scripts/config.yaml`, is edited on the Files page.
 - **Add file** makes an empty file, and the folders above it. **Delete** removes a file.
 - A save or delete names the version that the page read. When someone else saved or deleted the file since,
-  nothing changes: the page shows both versions, and you keep yours or take theirs.
+  nothing changes: the page shows both versions, and you keep yours or take theirs. Closing that choice
+  decides nothing, and the next save asks again.
+- An open file stays open until you leave it: a new status, a file deleted meanwhile, or a narrower window
+  does not close or swap it. A pull, a discard and the other actions of git sync read the open folders and
+  the open file again, and text that is not saved stays.
 - Text that is not saved stays in the browser, and the file offers it back when it opens again. The page asks
   before it is left with such text.
 - The text of a file and every change need the right to edit DAGs. Without it, or while git sync only pulls,
