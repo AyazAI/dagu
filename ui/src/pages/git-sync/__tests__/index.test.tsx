@@ -496,6 +496,17 @@ describe('FilesPage', () => {
     else expect(link).toHaveAttribute('href', '/dags/etl');
   });
 
+  it('reads no folder to show a supporting file under Changes', () => {
+    renderPage(`?item=${encodeURIComponent(itemID)}`);
+
+    expect(screen.getByRole('dialog', { name: itemID })).toBeVisible();
+    expect(
+      mocks.useQuery.mock.calls.filter(
+        ([path, init]) => path === '/files' && init
+      )
+    ).toEqual([]);
+  });
+
   it('adds no file where the files are read-only', async () => {
     const user = userEvent.setup();
     mocks.useQuery('/sync/config').data.pushEnabled = false;

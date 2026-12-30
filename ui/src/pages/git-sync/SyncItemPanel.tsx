@@ -159,11 +159,7 @@ export function SyncItemPanel({
   // Git sync takes every YAML file for a DAG. The listing of the DAG
   // directory names the files that Dagu loads as one; every other file
   // there is edited here.
-  const entry = useFileEntry(
-    remoteNode,
-    item.filePath,
-    here && (kind === 'dag' || kind === 'file')
-  );
+  const entry = useFileEntry(remoteNode, item.filePath, here && kind === 'dag');
   const editable =
     here && (kind === 'file' || (entry !== undefined && !entry.dag));
   const [panelView, setPanelView] = React.useState<PanelView>(defaultView);
