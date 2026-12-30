@@ -4,6 +4,7 @@
 import {
   ArrowRightLeft,
   ArrowUpFromLine,
+  ArrowUpRight,
   Columns2,
   EyeOff,
   MoreHorizontal,
@@ -13,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import React from 'react';
+import { Link } from 'react-router-dom';
 import { ErrorCode, SyncStatus } from '@/api/v1/schema';
 import { InlineLoadError } from '@/components/PageStates';
 import { Button } from '@/components/ui/button';
@@ -24,6 +26,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { IconButton } from '@/components/ui/icon-button';
 import { RelativeTime } from '@/components/ui/relative-time';
+import { ToggleButton, ToggleGroup } from '@/components/ui/toggle-group';
+import { FileEditor } from '@/features/files/FileEditor';
 import { useQuery } from '@/hooks/api';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useI18n } from '@/i18n/I18nProvider';
@@ -33,7 +37,12 @@ import { getQueryErrorCode } from '@/lib/queryErrors';
 import { cn } from '@/lib/utils';
 import { SyncDiff, type DiffView } from './SyncDiff';
 import type { SyncRow } from './SyncItemList';
-import { syncKindIcons, syncKindLabels, type SyncKind } from './sync-kind';
+import {
+  ownPage,
+  syncKindIcons,
+  syncKindLabels,
+  type SyncKind,
+} from './sync-kind';
 import { isDeletionConflict, STATUS_POLL_MS, statusMeta } from './sync-status';
 
 const DIFF_VIEW_KEY = 'dagu.gitSync.diffView';
@@ -50,7 +59,14 @@ export type SyncItemActions = {
   onForget: (itemId: string) => void;
   onDelete: (itemId: string) => void;
   onMove: (itemId: string) => void;
+  /** Runs after the editor saved the file of an item. */
+  onFileSaved: () => void;
+  /** Runs after the editor deleted the file of an item. */
+  onFileDeleted: () => void;
 };
+
+/** What the panel shows of a file: the editor, or its difference. */
+export type PanelView = 'edit' | 'diff';
 
 function readDiffView(): DiffView {
   try {
@@ -78,13 +94,15 @@ function useDiffView(): [DiffView, (view: DiffView) => void] {
 /**
  * One sync item: what its status means, the actions it allows, and its
  * content in the repository beside its content here. The content is read
- * again when the item's state changes.
+ * again when the item's state changes. A supporting file that is here can
+ * also be edited; an item with a page of its own links to it.
  */
 export function SyncItemPanel({
   row,
   remoteNode,
   actions,
   refreshKey,
+  defaultView = 'diff',
   onClose,
 }: {
   row: SyncRow;
@@ -92,6 +110,8 @@ export function SyncItemPanel({
   actions: SyncItemActions;
   /** Changes when the reader asks for fresh data. */
   refreshKey: number;
+  /** What a file that can be edited shows first. */
+  defaultView?: PanelView;
   /** Shows a close button, as in a dialog. */
   onClose?: () => void;
 }): React.ReactElement {
@@ -101,18 +121,32 @@ export function SyncItemPanel({
   // A phone has no room for two columns.
   const roomy = useMediaQuery(WIDE_QUERY, true);
   const view = roomy ? chosenView : 'unified';
+  const deleted = isDeletionConflict(item);
   const { buttons, menu } = useItemActions({
     itemId,
     kind,
     status,
-    deleted: isDeletionConflict(item),
+    deleted,
     ...actions,
   });
+  const editable = kind === 'file' && status !== SyncStatus.missing && !deleted;
+  const [panelView, setPanelView] = React.useState<PanelView>(
+    editable ? defaultView : 'diff'
+  );
+  const editing = editable && panelView === 'edit';
+  // The editor stays once opened, so that its draft outlives a look at the
+  // difference.
+  const [editorOpened, setEditorOpened] = React.useState(editing);
+  const edit = () => {
+    setPanelView('edit');
+    setEditorOpened(true);
+  };
+  const page = status === SyncStatus.missing ? null : ownPage(kind, itemId);
   // The status tracks no hash of an untracked or conflicting file, so the
   // file follows the status poll to show edits made since.
   const { data, error, mutate } = useQuery(
     '/sync/items/{itemId}/diff',
-    { params: { path: { itemId }, query: { remoteNode } } },
+    editing ? null : { params: { path: { itemId }, query: { remoteNode } } },
     { refreshInterval: STATUS_POLL_MS }
   );
 
@@ -133,6 +167,7 @@ export function SyncItemPanel({
 
   const diff = data?.itemId === itemId ? data : undefined;
   const twoSided =
+    !editing &&
     roomy &&
     !!diff &&
     !diff.binary &&
@@ -144,13 +179,41 @@ export function SyncItemPanel({
   const meta = statusMeta[status];
   // Beside the name, the actions wrap under it when the two do not fit. A
   // dialog, which may be as narrow as a phone, gives them a row of their own.
-  const actionRow = buttons && (
+  const actionRow = (buttons || page || editable) && (
     <div
       className={cn(
         'flex flex-wrap items-center gap-1.5',
         !onClose && 'ml-auto'
       )}
     >
+      {editable && (
+        <ToggleGroup aria-label={item.displayName}>
+          <ToggleButton
+            value="edit"
+            groupValue={panelView}
+            className="h-6 px-2"
+            onClick={edit}
+          >
+            {ts('Edit')}
+          </ToggleButton>
+          <ToggleButton
+            value="diff"
+            groupValue={panelView}
+            className="h-6 px-2"
+            onClick={() => setPanelView('diff')}
+          >
+            {ts('Diff')}
+          </ToggleButton>
+        </ToggleGroup>
+      )}
+      {page && (
+        <Button asChild variant="outline" size="xs">
+          <Link to={page.to}>
+            {ts(page.label)}
+            <ArrowUpRight />
+          </Link>
+        </Button>
+      )}
       {buttons}
     </div>
   );
@@ -242,7 +305,16 @@ export function SyncItemPanel({
           )}
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-auto">{body}</div>
+      {!editing && <div className="min-h-0 flex-1 overflow-auto">{body}</div>}
+      {editorOpened && (
+        <div hidden={!editing} className="min-h-0 flex-1">
+          <FileEditor
+            path={item.filePath}
+            onSaved={actions.onFileSaved}
+            onDeleted={actions.onFileDeleted}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -387,11 +459,12 @@ function useItemActions({
     run: () => onForget(itemId),
   };
   // A base config has one name only.
-  const move: MenuAction | false = pushEnabled && kind !== 'base-config' && {
-    label: ts('Move or rename'),
-    icon: ArrowRightLeft,
-    run: () => onMove(itemId),
-  };
+  const move: MenuAction | false = pushEnabled &&
+    kind !== 'base-config' && {
+      label: ts('Move or rename'),
+      icon: ArrowRightLeft,
+      run: () => onMove(itemId),
+    };
   const remove: MenuAction | false = pushEnabled && {
     label: ts('Delete from the repository'),
     icon: Trash2,

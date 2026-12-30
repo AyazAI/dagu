@@ -30,9 +30,18 @@ import {
 } from '@/components/ui/select';
 import { useSimpleToast } from '@/components/ui/simple-toast';
 import { Spinner } from '@/components/ui/spinner';
+import { TabStrip, tabStripTabId } from '@/components/ui/tab-strip';
 import { AppBarContext } from '@/contexts/AppBarContext';
-import { useCanWriteGitSync, useIsAdmin } from '@/contexts/AuthContext';
+import {
+  useCanWrite,
+  useCanWriteGitSync,
+  useIsAdmin,
+} from '@/contexts/AuthContext';
 import { useNamespaceLabel, useNamespaces } from '@/contexts/NamespaceContext';
+import {
+  SettingsLeaveGuardProvider,
+  useSettingsLeaveGuard,
+} from '@/features/workflow-workspace/settings/useSettingsLeaveGuard';
 import { useClient, useQuery } from '@/hooks/api';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useI18n } from '@/i18n/I18nProvider';
@@ -51,6 +60,7 @@ import {
   FolderGit2,
   GitBranch,
   Info,
+  Plus,
   RefreshCw,
   Search,
   Settings,
@@ -66,10 +76,14 @@ import React, {
   useState,
 } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useSWRConfig } from 'swr';
+import { AddFileDialog } from './AddFileDialog';
 import { BatchDeleteDialog } from './BatchDeleteDialog';
 import { CleanupDialog } from './CleanupDialog';
 import { DeleteDialog } from './DeleteDialog';
 import { DeleteMissingDialog } from './DeleteMissingDialog';
+import { FilePanel } from './FilePanel';
+import { FileTree } from './FileTree';
 import { ForgetDialog } from './ForgetDialog';
 import { MoveDialog } from './MoveDialog';
 import { PublishComposer } from './PublishComposer';
@@ -96,16 +110,18 @@ import {
   STATUS_POLL_MS,
 } from './sync-status';
 import { useSyncReconcile } from './useSyncReconcile';
-import {
-  EmptyState,
-  LoadErrorState,
-  PageLoading,
-} from '@/components/PageStates';
+import { LoadErrorState, PageLoading } from '@/components/PageStates';
 
 type SyncStatusResponse = components['schemas']['SyncStatusResponse'];
 type SyncConfigResponse = components['schemas']['SyncConfigResponse'];
 
 const ALL_KINDS = 'all';
+// The tabs of the files, and the prefix of their DOM ids.
+type FilesTab = 'changes' | 'all';
+const TAB_ID_PREFIX = 'files';
+// The keys of the folder listings and file texts in the SWR cache.
+const FILE_QUERY_PATHS = ['/files', '/files/content'];
+
 // The names a default commit message lists before it counts the rest.
 const NAMED_IN_MESSAGE = 3;
 
@@ -124,6 +140,10 @@ function formatInterval(seconds: number): string {
     if (seconds % size === 0) return `${seconds / size}${unit}`;
   }
   return `${seconds}s`;
+}
+
+function tabPanelId(tab: FilesTab): string {
+  return `${TAB_ID_PREFIX}-panel-${tab}`;
 }
 
 function isChange({ status }: SyncRow): boolean {
@@ -147,13 +167,29 @@ function defaultCommitMessage(
   });
 }
 
-export default function GitSyncPage() {
+/**
+ * The files of the DAG directory: what differs from the Git repository,
+ * and every file, folder by folder, to open and edit. While Git sync is
+ * off, only every file.
+ */
+export default function FilesPage() {
+  return (
+    <SettingsLeaveGuardProvider>
+      <FilesPageBody />
+    </SettingsLeaveGuardProvider>
+  );
+}
+
+function FilesPageBody() {
   const { ts } = useI18n();
   const appBarContext = useContext(AppBarContext);
   const { setTitle } = appBarContext;
   const client = useClient();
   const canWrite = useCanWriteGitSync();
+  const canEditFiles = useCanWrite();
   const isAdmin = useIsAdmin();
+  const { guard } = useSettingsLeaveGuard();
+  const { mutate } = useSWRConfig();
   const { showToast } = useSimpleToast();
   const { showError } = useErrorModal();
   const wide = useMediaQuery(LAPTOP_QUERY);
@@ -179,6 +215,7 @@ export default function GitSyncPage() {
   const [cleanupModal, setCleanupModal] = useState(false);
   const [deleteMissingModal, setDeleteMissingModal] = useState(false);
   const [batchDeleteModal, setBatchDeleteModal] = useState(false);
+  const [addingFile, setAddingFile] = useState(false);
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [sectionOverrides, setSectionOverrides] = useState<
@@ -190,7 +227,7 @@ export default function GitSyncPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   useEffect(() => {
-    setTitle('Git Sync');
+    setTitle('Files');
   }, [setTitle]);
 
   const remoteNode = appBarContext.selectedRemoteNode || 'local';
@@ -207,7 +244,8 @@ export default function GitSyncPage() {
         query: { remoteNode },
       },
     },
-    { refreshInterval: STATUS_POLL_MS }
+    // Nothing changes while Git sync is off.
+    { refreshInterval: (latest) => (latest?.enabled ? STATUS_POLL_MS : 0) }
   );
 
   // Fetch sync config
@@ -248,6 +286,12 @@ export default function GitSyncPage() {
 
   const typeFilter = parseSyncKind(searchParams.get('type'));
   const activeParam = searchParams.get('item');
+  // The file open under All, relative to the DAG directory.
+  const openPath = searchParams.get('path');
+  const tab: FilesTab =
+    !status?.enabled || searchParams.get('tab') === 'all' ? 'all' : 'changes';
+  // Git sync that only pulls leaves the files read-only.
+  const canChangeFiles = canEditFiles && !(status?.enabled && !pushEnabled);
 
   const updateParams = useCallback(
     (change: (params: URLSearchParams) => void) => {
@@ -277,6 +321,27 @@ export default function GitSyncPage() {
       }),
     [updateParams]
   );
+
+  const setOpenPath = (path: string | null) =>
+    updateParams((params) => {
+      if (path) params.set('path', path);
+      else params.delete('path');
+    });
+
+  const selectTab = (next: string) => {
+    if (next === tab) return;
+    guard(() =>
+      updateParams((params) => {
+        if (next === 'all') params.set('tab', next);
+        else params.delete('tab');
+      })
+    );
+  };
+
+  // Another file unmounts the editor, whose draft the guard asks about.
+  const openFile = (path: string) => {
+    if (path !== openPath) guard(() => setOpenPath(path));
+  };
 
   const syncRows = useMemo<SyncRow[]>(
     () =>
@@ -347,6 +412,14 @@ export default function GitSyncPage() {
     () => new Map(syncRows.map((row) => [row.itemId, row] as const)),
     [syncRows]
   );
+  const openRow = useMemo(
+    () => syncRows.find((row) => row.item.filePath === openPath),
+    [syncRows, openPath]
+  );
+  const changeCount = useMemo(
+    () => syncRows.filter(isChange).length,
+    [syncRows]
+  );
 
   const typeCounts = useMemo(() => {
     const counts = createSyncKindCounts();
@@ -405,18 +478,26 @@ export default function GitSyncPage() {
         ? (firstShown ?? null)
         : null;
   const activeRow = activeId ? rowByID.get(activeId) : undefined;
-  // A narrow window shows the active file in a dialog, so moving through the
+  // A narrow window shows the open file in a dialog, so moving through the
   // rows there only moves the focus.
-  const dialogRow = wide ? undefined : activeRow;
+  const dialogOpen = !wide && (tab === 'all' ? openPath !== null : !!activeRow);
 
   const activate = (itemId: string, open: boolean) => {
-    if (open || wide) setActiveItem(itemId);
+    if ((open || wide) && itemId !== activeId) {
+      guard(() => setActiveItem(itemId));
+    }
   };
 
   // "/" moves to the filter, as in most code hosts.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== '/' || shouldIgnoreKeyboardShortcuts(event)) return;
+      if (
+        event.key !== '/' ||
+        !searchRef.current ||
+        shouldIgnoreKeyboardShortcuts(event)
+      ) {
+        return;
+      }
       event.preventDefault();
       searchRef.current?.focus();
     };
@@ -555,14 +636,33 @@ export default function GitSyncPage() {
     }
   };
 
+  // The folders and the files read so far, which nothing polls.
+  const refreshFiles = () =>
+    mutate(
+      (key) => Array.isArray(key) && FILE_QUERY_PATHS.includes(String(key[1]))
+    );
+
   const handleRefresh = async () => {
     setIsRefreshing(true);
     setRefreshKey((key) => key + 1);
     try {
-      await mutateStatus();
+      await Promise.all([mutateStatus(), refreshFiles()]);
     } finally {
       setIsRefreshing(false);
     }
+  };
+
+  // A new file opens once Git sync knows it, so that its panel stays.
+  const handleFileAdded = async (path: string) => {
+    setAddingFile(false);
+    await Promise.all([mutateStatus(), refreshFiles()]);
+    setOpenPath(path);
+  };
+
+  const handleFileDeleted = () => {
+    void mutateStatus();
+    void refreshFiles();
+    if (tab === 'all') setOpenPath(null);
   };
 
   // Files left out of a publish stay out of the next one.
@@ -695,7 +795,42 @@ export default function GitSyncPage() {
     onForget: setForgetItem,
     onDelete: setDeleteItem,
     onMove: setMoveItem,
+    onFileSaved: () => void mutateStatus(),
+    onFileDeleted: handleFileDeleted,
   };
+
+  // The open file of the tab: the item of Git sync at its path, else the
+  // file alone. A narrow window shows it in a dialog that onClose closes.
+  const filePanel = (onClose?: () => void) => {
+    const row = tab === 'all' ? openRow : activeRow;
+    if (row) {
+      return (
+        <SyncItemPanel
+          key={row.itemId}
+          row={row}
+          remoteNode={remoteNode}
+          actions={itemActions}
+          refreshKey={refreshKey}
+          defaultView={tab === 'all' ? 'edit' : 'diff'}
+          onClose={onClose}
+        />
+      );
+    }
+    return (
+      tab === 'all' &&
+      openPath && (
+        <FilePanel
+          path={openPath}
+          onSaved={() => void mutateStatus()}
+          onDeleted={handleFileDeleted}
+          onClose={onClose}
+        />
+      )
+    );
+  };
+
+  const closeFilePanel = () =>
+    guard(() => (tab === 'all' ? setOpenPath(null) : setActiveItem(null)));
 
   const settingsDialog = isAdmin && (
     <SyncSettingsDialog
@@ -722,50 +857,24 @@ export default function GitSyncPage() {
     );
   }
 
-  // Not configured state
-  if (!status.enabled) {
-    return (
-      <>
-        <EmptyState
-          headingLevel={1}
-          icon={<GitBranch />}
-          title={ts('Git sync is off for {namespace}', {
-            namespace: namespaceLabel,
-          })}
-          description={
-            settingsFromConfig ? (
-              <I18nTemplate
-                text="{setting} in the server’s {file} or the {variables} environment variables turn Git sync off. Turn it on there, or remove them to set it up here."
-                values={{
-                  setting: <code className="text-xs">git_sync</code>,
-                  file: <code className="text-xs">config.yaml</code>,
-                  variables: <code className="text-xs">DAGU_GITSYNC_*</code>,
-                }}
-              />
-            ) : isAdmin ? (
-              ts(
-                'Sync DAGs and Wiki pages with a Git repository, to pull changes from it and publish edits made here.'
-              )
-            ) : (
-              ts(
-                'An admin can sync DAGs and Wiki pages with a Git repository in the Git sync settings.'
-              )
-            )
-          }
-          action={
-            isAdmin &&
-            !settingsFromConfig && (
-              <Button onClick={() => setEditingSettings(true)}>
-                <Settings className="h-4 w-4" />
-                {ts('Set up Git sync')}
-              </Button>
-            )
-          }
-        />
-        {settingsDialog}
-      </>
-    );
-  }
+  const offNotice = settingsFromConfig ? (
+    <I18nTemplate
+      text="{setting} in the server’s {file} or the {variables} environment variables turn Git sync off. Turn it on there, or remove them to set it up here."
+      values={{
+        setting: <code className="text-xs">git_sync</code>,
+        file: <code className="text-xs">config.yaml</code>,
+        variables: <code className="text-xs">DAGU_GITSYNC_*</code>,
+      }}
+    />
+  ) : isAdmin ? (
+    ts(
+      'Sync DAGs and Wiki pages with a Git repository, to pull changes from it and publish edits made here.'
+    )
+  ) : (
+    ts(
+      'An admin can sync DAGs and Wiki pages with a Git repository in the Git sync settings.'
+    )
+  );
 
   const repository = repositoryLabel(status.repository ?? '');
   const lastSyncFailed =
@@ -821,97 +930,131 @@ export default function GitSyncPage() {
       <header className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
         <div className="min-w-0 space-y-1">
           <h1 className="text-2xl font-semibold tracking-[-0.01em]">
-            {ts('Git Sync')}
+            {ts('Files')}
           </h1>
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            <span className="inline-flex min-w-0 items-center gap-1.5">
-              <FolderGit2 className="size-3.5 shrink-0" aria-hidden />
-              {repository.href ? (
-                <a
-                  href={repository.href}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="truncate font-mono text-foreground underline-offset-2 hover:underline"
-                  title={status.repository}
-                >
-                  {repository.name}
-                </a>
-              ) : (
+            {status.enabled ? (
+              <>
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <FolderGit2 className="size-3.5 shrink-0" aria-hidden />
+                  {repository.href ? (
+                    <a
+                      href={repository.href}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="truncate font-mono text-foreground underline-offset-2 hover:underline"
+                      title={status.repository}
+                    >
+                      {repository.name}
+                    </a>
+                  ) : (
+                    <span
+                      className="truncate font-mono text-foreground"
+                      title={status.repository}
+                    >
+                      {repository.name}
+                    </span>
+                  )}
+                  {config?.path && (
+                    <span className="font-mono">
+                      /{config.path.replace(/^\/+/, '')}
+                    </span>
+                  )}
+                </span>
                 <span
-                  className="truncate font-mono text-foreground"
-                  title={status.repository}
+                  className="inline-flex items-center gap-1 font-mono text-foreground"
+                  title={ts('Branch')}
                 >
-                  {repository.name}
+                  <GitBranch
+                    className="size-3.5 text-muted-foreground"
+                    aria-hidden
+                  />
+                  {status.branch}
                 </span>
-              )}
-              {config?.path && (
-                <span className="font-mono">
-                  /{config.path.replace(/^\/+/, '')}
-                </span>
-              )}
-            </span>
-            <span
-              className="inline-flex items-center gap-1 font-mono text-foreground"
-              title={ts('Branch')}
-            >
-              <GitBranch
-                className="size-3.5 text-muted-foreground"
-                aria-hidden
-              />
-              {status.branch}
-            </span>
-            {status.lastSyncAt && (
-              <span className="inline-flex items-center gap-1">
-                <I18nTemplate
-                  text="Synced {time}"
-                  values={{
-                    time: <RelativeTime timestamp={status.lastSyncAt} />,
-                  }}
-                />
-                {status.lastSyncCommit && (
-                  <CommitHash hash={status.lastSyncCommit} />
+                {status.lastSyncAt && (
+                  <span className="inline-flex items-center gap-1">
+                    <I18nTemplate
+                      text="Synced {time}"
+                      values={{
+                        time: <RelativeTime timestamp={status.lastSyncAt} />,
+                      }}
+                    />
+                    {status.lastSyncCommit && (
+                      <CommitHash hash={status.lastSyncCommit} />
+                    )}
+                  </span>
                 )}
-              </span>
+                {config?.autoSync?.enabled && !!config.autoSync.interval && (
+                  <span>
+                    {ts('Pulls every {interval}', {
+                      interval: formatInterval(config.autoSync.interval),
+                    })}
+                  </span>
+                )}
+                {!pushEnabled && <span>{ts('Read-only')}</span>}
+              </>
+            ) : (
+              <>
+                <span className="inline-flex items-center gap-1.5 text-foreground">
+                  <GitBranch
+                    className="size-3.5 text-muted-foreground"
+                    aria-hidden
+                  />
+                  {ts('Git sync is off for {namespace}', {
+                    namespace: namespaceLabel,
+                  })}
+                </span>
+                <span>{offNotice}</span>
+              </>
             )}
-            {config?.autoSync?.enabled && !!config.autoSync.interval && (
-              <span>
-                {ts('Pulls every {interval}', {
-                  interval: formatInterval(config.autoSync.interval),
-                })}
-              </span>
-            )}
-            {!pushEnabled && <span>{ts('Read-only')}</span>}
           </div>
         </div>
         <div className="flex items-center gap-1">
           <IconButton
             icon={RefreshCw}
-            label={ts('Refresh status')}
+            label={ts('Refresh')}
             busy={isRefreshing}
             onClick={() => void handleRefresh()}
           />
-          {isAdmin && (
-            <IconButton
-              icon={Settings}
-              label={ts('Git sync settings')}
-              onClick={() => setEditingSettings(true)}
-            />
+          {status.enabled ? (
+            <>
+              {isAdmin && (
+                <IconButton
+                  icon={Settings}
+                  label={ts('Git sync settings')}
+                  onClick={() => setEditingSettings(true)}
+                />
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-1"
+                onClick={() => void handlePull()}
+                disabled={isPulling || !canWrite}
+                title={
+                  canWrite
+                    ? ts('Pull from {branch}', { branch: status.branch ?? '' })
+                    : ts('Write permission required')
+                }
+              >
+                {isPulling ? <Spinner /> : <ArrowDownToLine />}
+                {ts('Pull')}
+              </Button>
+            </>
+          ) : (
+            isAdmin &&
+            !settingsFromConfig && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-1"
+                onClick={() => setEditingSettings(true)}
+              >
+                <Settings />
+                {ts('Set up Git sync')}
+              </Button>
+            )
           )}
-          <Button
-            variant="outline"
-            size="sm"
-            className="ml-1"
-            onClick={() => void handlePull()}
-            disabled={isPulling || !canWrite}
-            title={
-              canWrite
-                ? ts('Pull from {branch}', { branch: status.branch ?? '' })
-                : ts('Write permission required')
-            }
-          >
-            {isPulling ? <Spinner /> : <ArrowDownToLine />}
-            {ts('Pull')}
-          </Button>
         </div>
       </header>
 
@@ -941,124 +1084,193 @@ export default function GitSyncPage() {
           aria-label={ts('Files')}
           className="flex min-h-0 w-full flex-col lg:w-[22rem] lg:shrink-0 lg:border-r xl:w-[26rem]"
         >
-          <div className="flex shrink-0 items-center gap-1.5 border-b p-2">
-            <div className="relative min-w-0 flex-1">
-              <Search
-                className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-                aria-hidden
-              />
-              <Input
-                ref={searchRef}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape' && searchQuery) {
-                    e.preventDefault();
-                    setSearchQuery('');
-                  }
-                }}
-                placeholder={ts('Filter files')}
-                className="h-7 pl-7 text-xs"
-                aria-label={ts('Filter files')}
+          {status.enabled && (
+            <div className="flex min-w-0 shrink-0 border-b px-2">
+              <TabStrip
+                label={ts('Files')}
+                tabs={[
+                  {
+                    id: 'changes',
+                    label: ts('Changes'),
+                    badge: changeCount,
+                    badgeLabel: ts(
+                      changeCount === 1
+                        ? '{count} changed file'
+                        : '{count} changed files',
+                      { count: changeCount }
+                    ),
+                    controls: tabPanelId('changes'),
+                  },
+                  { id: 'all', label: ts('All'), controls: tabPanelId('all') },
+                ]}
+                value={tab}
+                onChange={selectTab}
+                idPrefix={TAB_ID_PREFIX}
+                className="flex-1"
               />
             </div>
-            <Select
-              value={typeFilter ?? ALL_KINDS}
-              onValueChange={(value) =>
-                setTypeFilter(value === ALL_KINDS ? null : (value as SyncKind))
-              }
-            >
-              <SelectTrigger
-                size="sm"
-                className="h-7 w-auto max-w-[45%] text-xs"
-                aria-label={ts('File type')}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                <SelectItem value={ALL_KINDS}>
-                  {ts('All types')}{' '}
-                  <span className="tabular-nums text-muted-foreground">
-                    {syncRows.length}
-                  </span>
-                </SelectItem>
-                {kindsShown.map((kind) => (
-                  <SelectItem key={kind} value={kind}>
-                    {ts(syncKindLabels[kind].plural)}{' '}
-                    <span className="tabular-nums text-muted-foreground">
-                      {typeCounts[kind]}
-                    </span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {status.summary === SyncSummary.synced &&
-            syncRows.length > 0 &&
-            !query && (
-              <p className="flex shrink-0 items-center gap-1.5 border-b px-3 py-2 text-xs text-muted-foreground">
-                <CircleCheck className="size-3.5 text-success" aria-hidden />
-                {ts('Everything is in sync with {branch}', {
-                  branch: status.branch ?? '',
-                })}
-              </p>
-            )}
-
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <SyncItemList
-              rows={filteredRows}
-              activeId={activeId}
-              onActivate={activate}
-              selection={
-                canPublish
-                  ? {
-                      selected: selectedItems,
-                      onToggle: toggleItem,
-                      onToggleMany: toggleItems,
+          )}
+          <div
+            {...(status.enabled && {
+              role: 'tabpanel',
+              id: tabPanelId(tab),
+              'aria-labelledby': tabStripTabId(TAB_ID_PREFIX, tab),
+            })}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            {tab === 'changes' ? (
+              <>
+                <div className="flex shrink-0 items-center gap-1.5 border-b p-2">
+                  <div className="relative min-w-0 flex-1">
+                    <Search
+                      className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                      aria-hidden
+                    />
+                    <Input
+                      ref={searchRef}
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape' && searchQuery) {
+                          e.preventDefault();
+                          setSearchQuery('');
+                        }
+                      }}
+                      placeholder={ts('Filter files')}
+                      className="h-7 pl-7 text-xs"
+                      aria-label={ts('Filter files')}
+                    />
+                  </div>
+                  <Select
+                    value={typeFilter ?? ALL_KINDS}
+                    onValueChange={(value) =>
+                      setTypeFilter(
+                        value === ALL_KINDS ? null : (value as SyncKind)
+                      )
                     }
-                  : null
-              }
-              isExpanded={isExpanded}
-              onToggleSection={query ? undefined : toggleSection}
-              sectionActions={sectionActions}
-              empty={listEmpty}
-            />
-          </div>
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      className="h-7 w-auto max-w-[45%] text-xs"
+                      aria-label={ts('File type')}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="end">
+                      <SelectItem value={ALL_KINDS}>
+                        {ts('All types')}{' '}
+                        <span className="tabular-nums text-muted-foreground">
+                          {syncRows.length}
+                        </span>
+                      </SelectItem>
+                      {kindsShown.map((kind) => (
+                        <SelectItem key={kind} value={kind}>
+                          {ts(syncKindLabels[kind].plural)}{' '}
+                          <span className="tabular-nums text-muted-foreground">
+                            {typeCounts[kind]}
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
 
-          {canPublish && (publishableIds.length > 0 || selectedInRows > 0) && (
-            <PublishComposer
-              publishable={publishableIds.length > 0}
-              count={publishableSelectedIds.length}
-              branch={status.branch ?? ''}
-              defaultMessage={batchMessage}
-              message={commitMessage}
-              onMessageChange={setCommitMessage}
-              publishing={isPublishing}
-              onPublish={() => void handlePublishSelected()}
-              selectedCount={selectedInRows}
-              deletableCount={deletableSelectedIds.length}
-              onDeleteSelected={() => setBatchDeleteModal(true)}
-              onClearSelection={clearSelection}
-            />
-          )}
-          {canWrite && !pushEnabled && (
-            <div className="shrink-0 border-t bg-surface-variant/50 px-3 py-2.5 text-xs text-muted-foreground">
-              {ts(
-                'Publishing is off: this server pulls from the repository and changes nothing in it.'
-              )}
-              {isAdmin && !settingsFromConfig && (
-                <Button
-                  variant="link"
-                  size="xs"
-                  className="h-auto px-1 py-0 text-xs"
-                  onClick={() => setEditingSettings(true)}
-                >
-                  {ts('Turn on publishing')}
-                </Button>
-              )}
-            </div>
-          )}
+                {status.summary === SyncSummary.synced &&
+                  syncRows.length > 0 &&
+                  !query && (
+                    <p className="flex shrink-0 items-center gap-1.5 border-b px-3 py-2 text-xs text-muted-foreground">
+                      <CircleCheck
+                        className="size-3.5 text-success"
+                        aria-hidden
+                      />
+                      {ts('Everything is in sync with {branch}', {
+                        branch: status.branch ?? '',
+                      })}
+                    </p>
+                  )}
+
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  <SyncItemList
+                    rows={filteredRows}
+                    activeId={activeId}
+                    onActivate={activate}
+                    selection={
+                      canPublish
+                        ? {
+                            selected: selectedItems,
+                            onToggle: toggleItem,
+                            onToggleMany: toggleItems,
+                          }
+                        : null
+                    }
+                    isExpanded={isExpanded}
+                    onToggleSection={query ? undefined : toggleSection}
+                    sectionActions={sectionActions}
+                    empty={listEmpty}
+                  />
+                </div>
+
+                {canPublish &&
+                  (publishableIds.length > 0 || selectedInRows > 0) && (
+                    <PublishComposer
+                      publishable={publishableIds.length > 0}
+                      count={publishableSelectedIds.length}
+                      branch={status.branch ?? ''}
+                      defaultMessage={batchMessage}
+                      message={commitMessage}
+                      onMessageChange={setCommitMessage}
+                      publishing={isPublishing}
+                      onPublish={() => void handlePublishSelected()}
+                      selectedCount={selectedInRows}
+                      deletableCount={deletableSelectedIds.length}
+                      onDeleteSelected={() => setBatchDeleteModal(true)}
+                      onClearSelection={clearSelection}
+                    />
+                  )}
+                {canWrite && !pushEnabled && (
+                  <div className="shrink-0 border-t bg-surface-variant/50 px-3 py-2.5 text-xs text-muted-foreground">
+                    {ts(
+                      'Publishing is off: this server pulls from the repository and changes nothing in it.'
+                    )}
+                    {isAdmin && !settingsFromConfig && (
+                      <Button
+                        variant="link"
+                        size="xs"
+                        className="h-auto px-1 py-0 text-xs"
+                        onClick={() => setEditingSettings(true)}
+                      >
+                        {ts('Turn on publishing')}
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                {canChangeFiles && (
+                  <div className="flex shrink-0 items-center justify-end border-b p-2">
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => guard(() => setAddingFile(true))}
+                    >
+                      <Plus />
+                      {ts('Add file')}
+                    </Button>
+                  </div>
+                )}
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  <FileTree
+                    remoteNode={remoteNode}
+                    selected={openPath}
+                    onOpen={openFile}
+                    rows={syncRows}
+                    label={ts('Files')}
+                  />
+                </div>
+              </>
+            )}
+          </div>
         </section>
 
         {wide && (
@@ -1066,17 +1278,13 @@ export default function GitSyncPage() {
             aria-label={ts('File')}
             className="hidden min-w-0 flex-1 lg:flex lg:flex-col"
           >
-            {activeRow ? (
-              <SyncItemPanel
-                key={activeRow.itemId}
-                row={activeRow}
-                remoteNode={remoteNode}
-                actions={itemActions}
-                refreshKey={refreshKey}
-              />
-            ) : (
+            {filePanel() || (
               <div className="flex h-full items-center justify-center p-6 text-center text-xs text-muted-foreground">
-                {ts('Select a file to see how it differs from the repository.')}
+                {tab === 'all'
+                  ? ts('Select a file to open it.')
+                  : ts(
+                      'Select a file to see how it differs from the repository.'
+                    )}
               </div>
             )}
           </section>
@@ -1087,28 +1295,34 @@ export default function GitSyncPage() {
 
       {/* A narrow window shows a file in a dialog. */}
       <Dialog
-        open={!!dialogRow}
-        onOpenChange={(open) => !open && setActiveItem(null)}
+        open={dialogOpen}
+        onOpenChange={(open) => !open && closeFilePanel()}
       >
         <DialogContent
           hideCloseButton
           className="flex h-[85vh] max-w-5xl flex-col gap-0 overflow-hidden p-0"
+          {...(tab === 'all' && { 'aria-describedby': undefined })}
         >
-          <DialogTitle className="sr-only">{dialogRow?.itemId}</DialogTitle>
-          <DialogDescription className="sr-only">
-            {ts('How the file differs from the repository')}
-          </DialogDescription>
-          {dialogRow && (
-            <SyncItemPanel
-              row={dialogRow}
-              remoteNode={remoteNode}
-              actions={itemActions}
-              refreshKey={refreshKey}
-              onClose={() => setActiveItem(null)}
-            />
+          <DialogTitle className="sr-only">
+            {tab === 'all' ? openPath : activeRow?.itemId}
+          </DialogTitle>
+          {tab === 'changes' && (
+            <DialogDescription className="sr-only">
+              {ts('How the file differs from the repository')}
+            </DialogDescription>
           )}
+          {dialogOpen && filePanel(closeFilePanel)}
         </DialogContent>
       </Dialog>
+
+      {addingFile && (
+        <AddFileDialog
+          folder={openPath?.split('/').slice(0, -1).join('/') ?? ''}
+          remoteNode={remoteNode}
+          onAdded={(path) => void handleFileAdded(path)}
+          onClose={() => setAddingFile(false)}
+        />
+      )}
 
       {/* Publish one item */}
       <Dialog

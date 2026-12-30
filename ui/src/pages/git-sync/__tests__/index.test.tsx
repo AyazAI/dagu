@@ -13,14 +13,17 @@ import {
   NamespaceContext,
   type NamespaceContextValue,
 } from '@/contexts/NamespaceContext';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@/test/userEvent';
 import { MemoryRouter } from 'react-router-dom';
+import { STATUS_POLL_MS } from '../sync-status';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   canWrite: true,
   isAdmin: false,
+  // The top folder of the DAG directory.
+  files: { entries: [] as unknown[] },
   mutateConfig: vi.fn(),
   mutateStatus: vi.fn(),
   post: vi.fn(),
@@ -36,6 +39,7 @@ vi.mock('@/hooks/api', () => ({
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
+  useCanWrite: () => mocks.canWrite,
   useCanWriteGitSync: () => mocks.canWrite,
   useIsAdmin: () => mocks.isAdmin,
 }));
@@ -53,7 +57,7 @@ vi.mock('@/components/ui/simple-toast', () => ({
   useSimpleToast: () => ({ showToast: mocks.showToast }),
 }));
 
-import GitSyncPage from '..';
+import FilesPage from '..';
 import { SyncSettingsDialog } from '../SyncSettingsDialog';
 
 const itemID = 'scripts/a,b.sh';
@@ -84,7 +88,7 @@ function renderPage(search = '?type=file', namespaces = NO_NAMESPACES) {
         <AppBarContext.Provider
           value={{ selectedRemoteNode: 'local', setTitle: vi.fn() } as never}
         >
-          <GitSyncPage />
+          <FilesPage />
         </AppBarContext.Provider>
       </NamespaceContext.Provider>
     </MemoryRouter>
@@ -102,15 +106,17 @@ function withoutSync(
   mocks.useQuery.mockImplementation((path: string) =>
     path === '/sync/status'
       ? { data: { enabled: false }, mutate: mocks.mutateStatus }
-      : {
-          data: {
-            enabled: false,
-            branch: '',
-            auth: { type: '' },
-            ...(source && { source }),
-          },
-          mutate: mocks.mutateConfig,
-        }
+      : path === '/files'
+        ? { data: mocks.files, mutate: vi.fn() }
+        : {
+            data: {
+              enabled: false,
+              branch: '',
+              auth: { type: '' },
+              ...(source && { source }),
+            },
+            mutate: mocks.mutateConfig,
+          }
   );
 }
 
@@ -180,12 +186,17 @@ beforeEach(() => {
     },
     mutate: mocks.mutateConfig,
   };
+  mocks.files = { entries: [] };
   mocks.useQuery.mockImplementation((path: string) =>
-    path === '/sync/status' ? statusQuery : configQuery
+    path === '/sync/status'
+      ? statusQuery
+      : path === '/files'
+        ? { data: mocks.files, mutate: vi.fn() }
+        : configQuery
   );
 });
 
-describe('GitSyncPage', () => {
+describe('FilesPage', () => {
   it('opens the settings from the header', async () => {
     mocks.isAdmin = true;
     const user = userEvent.setup();
@@ -388,15 +399,86 @@ describe('GitSyncPage', () => {
     );
   });
 
+  it('shows only every file while Git sync is off', () => {
+    withoutSync();
+    mocks.files = {
+      entries: [
+        { name: 'scripts', type: 'dir', ignored: false },
+        { name: 'etl.yaml', type: 'file', size: 9, ignored: false, dag: 'etl' },
+        { name: 'out.csv', type: 'file', size: 3, ignored: true },
+      ],
+    };
+    renderPage('', WEATHER);
+
+    const tree = screen.getByRole('tree', { name: 'Files' });
+    expect(
+      within(tree).getByRole('treeitem', { name: 'scripts' })
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      within(tree).getByRole('treeitem', { name: 'out.csv, Ignored' })
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Add file' })).toBeVisible();
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Publish/ })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Pull' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('reads the status again only while Git sync is on', () => {
+    withoutSync();
+    renderPage('', WEATHER);
+
+    const [, , options] = mocks.useQuery.mock.calls.find(
+      ([path]) => path === '/sync/status'
+    )!;
+    expect(options.refreshInterval({ enabled: false })).toBe(0);
+    expect(options.refreshInterval({ enabled: true })).toBe(STATUS_POLL_MS);
+  });
+
+  it('shows what else Git sync syncs under All', async () => {
+    const user = userEvent.setup();
+    mocks.files = {
+      entries: [{ name: 'scripts', type: 'dir', ignored: false }],
+    };
+    renderPage('');
+
+    expect(screen.getByRole('tab', { name: /^Changes/ })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+    await user.click(screen.getByRole('tab', { name: 'All' }));
+    const tree = screen.getByRole('tree', { name: 'Files' });
+    await user.click(within(tree).getByText('calendars'));
+
+    expect(
+      within(tree).getByRole('treeitem', { name: 'jp.yaml' })
+    ).toBeVisible();
+  });
+
+  it('adds no file where the files are read-only', async () => {
+    const user = userEvent.setup();
+    mocks.useQuery('/sync/config').data.pushEnabled = false;
+    renderPage('');
+
+    await user.click(screen.getByRole('tab', { name: 'All' }));
+
+    expect(screen.getByRole('tree', { name: 'Files' })).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: 'Add file' })
+    ).not.toBeInTheDocument();
+  });
+
   it('lets admins set up the git sync of a namespace without one', async () => {
     mocks.isAdmin = true;
     withoutSync();
     const user = userEvent.setup();
     renderPage('', WEATHER);
 
-    expect(
-      screen.getByRole('heading', { name: 'Git sync is off for Weather' })
-    ).toBeVisible();
+    expect(screen.getByText('Git sync is off for Weather')).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Set up Git sync' }));
 
     expect(
@@ -449,9 +531,7 @@ describe('GitSyncPage', () => {
     withoutSync();
     renderPage('', { ...WEATHER, namespace: 'default' });
 
-    expect(
-      screen.getByRole('heading', { name: 'Git sync is off for Default' })
-    ).toBeVisible();
+    expect(screen.getByText('Git sync is off for Default')).toBeVisible();
     expect(
       screen.getByRole('button', { name: 'Set up Git sync' })
     ).toBeVisible();
@@ -463,9 +543,7 @@ describe('GitSyncPage', () => {
     const user = userEvent.setup();
     renderPage('');
 
-    expect(
-      screen.getByRole('heading', { name: 'Git sync is off for default' })
-    ).toBeVisible();
+    expect(screen.getByText('Git sync is off for default')).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Set up Git sync' }));
 
     expect(
