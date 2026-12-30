@@ -13,17 +13,19 @@ import {
   NamespaceContext,
   type NamespaceContextValue,
 } from '@/contexts/NamespaceContext';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@/test/userEvent';
 import { MemoryRouter } from 'react-router-dom';
 import { STATUS_POLL_MS } from '../sync-status';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   canWrite: true,
   isAdmin: false,
   // The top folder of the DAG directory.
   files: { entries: [] as unknown[] },
+  // The text of an open file.
+  content: { content: 'echo one\n', hash: 'one', size: 9 },
   mutateConfig: vi.fn(),
   mutateStatus: vi.fn(),
   post: vi.fn(),
@@ -57,6 +59,25 @@ vi.mock('@/components/ui/simple-toast', () => ({
   useSimpleToast: () => ({ showToast: mocks.showToast }),
 }));
 
+// Monaco does not run in jsdom; a text area takes its place.
+vi.mock('@/features/files/FileTextEditor', () => ({
+  default: ({
+    value,
+    label,
+    onChange,
+  }: {
+    value: string;
+    label: string;
+    onChange: (value: string) => void;
+  }) => (
+    <textarea
+      aria-label={label}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  ),
+}));
+
 import FilesPage from '..';
 import { SyncSettingsDialog } from '../SyncSettingsDialog';
 
@@ -81,8 +102,8 @@ const WEATHER: NamespaceContextValue = {
   namespace: 'weather',
 };
 
-function renderPage(search = '?type=file', namespaces = NO_NAMESPACES) {
-  render(
+function page(search = '?type=file', namespaces = NO_NAMESPACES) {
+  return (
     <MemoryRouter initialEntries={[`/${search}`]}>
       <NamespaceContext.Provider value={namespaces}>
         <AppBarContext.Provider
@@ -93,6 +114,38 @@ function renderPage(search = '?type=file', namespaces = NO_NAMESPACES) {
       </NamespaceContext.Provider>
     </MemoryRouter>
   );
+}
+
+function renderPage(search?: string, namespaces?: NamespaceContextValue) {
+  return render(page(search, namespaces));
+}
+
+// A window of a laptop, or narrower once the returned function says so.
+function stubWide(): (wide: boolean) => void {
+  let matches = true;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    media,
+    get matches() {
+      return matches;
+    },
+    addEventListener: (_: string, listener: () => void) =>
+      listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) =>
+      listeners.delete(listener),
+  }));
+  return (wide) => {
+    matches = wide;
+    act(() => listeners.forEach((listener) => listener()));
+  };
+}
+
+type Item = { itemId: string; status: SyncStatus };
+
+// A status read that changes the items.
+function readStatus(change: (items: Item[]) => Item[]) {
+  const status = mocks.useQuery('/sync/status');
+  status.data = { ...status.data, items: change(status.data.items) };
 }
 
 // The settings of a namespace that never saved any, as the server returns
@@ -193,8 +246,14 @@ beforeEach(() => {
       ? statusQuery
       : path === '/files'
         ? { data: mocks.files, mutate: vi.fn() }
-        : configQuery
+        : path === '/files/content'
+          ? { data: mocks.content, mutate: vi.fn() }
+          : configQuery
   );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('FilesPage', () => {
@@ -494,6 +553,68 @@ describe('FilesPage', () => {
     const link = within(panel).queryByRole('link', { name: 'Open the DAG' });
     if (edited) expect(link).not.toBeInTheDocument();
     else expect(link).toHaveAttribute('href', '/dags/etl');
+  });
+
+  it.each([
+    [
+      'missing',
+      (items: Item[]) =>
+        items.map((item) =>
+          item.itemId === itemID
+            ? { ...item, status: SyncStatus.missing }
+            : item
+        ),
+    ],
+    [
+      'gone from it',
+      (items: Item[]) => items.filter((item) => item.itemId !== itemID),
+    ],
+  ])(
+    'keeps an open editor when the status says its file is %s',
+    async (_, change) => {
+      const user = userEvent.setup();
+      const search = `?tab=all&path=${encodeURIComponent(itemID)}`;
+      const { rerender } = renderPage(search);
+      await user.type(
+        await screen.findByRole('textbox', { name: itemID }),
+        'echo mine'
+      );
+
+      readStatus(change);
+      rerender(page(search));
+
+      expect(screen.getByRole('textbox', { name: itemID })).toHaveValue(
+        'echo one\necho mine'
+      );
+    }
+  );
+
+  it('keeps the file that Changes shows when the status reorders', () => {
+    const setWide = stubWide();
+    const { rerender } = renderPage('');
+    const shown = () =>
+      within(screen.getByRole('region', { name: 'File' })).getByRole(
+        'heading',
+        { level: 2 }
+      );
+    expect(shown()).toHaveTextContent(itemID);
+
+    // A conflict comes first in the list now.
+    readStatus((items) => [
+      ...items,
+      {
+        itemId: 'etl',
+        filePath: 'etl.yaml',
+        displayName: 'etl.yaml',
+        status: SyncStatus.conflict,
+        kind: SyncItemKind.dag,
+      } as Item,
+    ]);
+    rerender(page(''));
+    expect(shown()).toHaveTextContent(itemID);
+
+    setWide(false);
+    expect(screen.getByRole('dialog', { name: itemID })).toBeVisible();
   });
 
   it('reads no folder to show a supporting file under Changes', () => {

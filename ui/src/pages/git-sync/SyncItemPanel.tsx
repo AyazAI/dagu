@@ -163,14 +163,12 @@ export function SyncItemPanel({
   const editable =
     here && (kind === 'file' || (entry !== undefined && !entry.dag));
   const [panelView, setPanelView] = React.useState<PanelView>(defaultView);
-  const editing = editable && panelView === 'edit';
-  // The editor stays once opened, so that its draft outlives a look at the
-  // difference.
-  const [keepEditor, setKeepEditor] = React.useState(false);
-  const showDiff = () => {
-    if (editing) setKeepEditor(true);
-    setPanelView('diff');
-  };
+  // The editor stays once opened, until the file is left: a look at the
+  // difference or a status that finds the file gone keeps its draft.
+  const [editorOpen, setEditorOpen] = React.useState(false);
+  if (editable && panelView === 'edit' && !editorOpen) setEditorOpen(true);
+  const editing = editorOpen && panelView === 'edit';
+  const offersEdit = editorOpen || editable;
   const page = !here
     ? null
     : entry?.dag
@@ -213,14 +211,14 @@ export function SyncItemPanel({
   const meta = statusMeta[status];
   // Beside the name, the actions wrap under it when the two do not fit. A
   // dialog, which may be as narrow as a phone, gives them a row of their own.
-  const actionRow = (buttons || page || editable) && (
+  const actionRow = (buttons || page || offersEdit) && (
     <div
       className={cn(
         'flex flex-wrap items-center gap-1.5',
         !onClose && 'ml-auto'
       )}
     >
-      {editable && (
+      {offersEdit && (
         <ToggleGroup aria-label={item.displayName}>
           <ToggleButton
             value="edit"
@@ -234,7 +232,7 @@ export function SyncItemPanel({
             value="diff"
             groupValue={panelView}
             className="h-6 px-2"
-            onClick={showDiff}
+            onClick={() => setPanelView('diff')}
           >
             {ts('Diff')}
           </ToggleButton>
@@ -340,7 +338,7 @@ export function SyncItemPanel({
         </div>
       </header>
       {!editing && <div className="min-h-0 flex-1 overflow-auto">{body}</div>}
-      {editable && (editing || keepEditor) && (
+      {editorOpen && (
         <div hidden={!editing} className="min-h-0 flex-1">
           <FileEditor
             path={item.filePath}
