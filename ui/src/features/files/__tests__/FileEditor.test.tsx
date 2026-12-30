@@ -1,0 +1,297 @@
+// Copyright The Dagu Authors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@/test/userEvent';
+import { MemoryRouter } from 'react-router-dom';
+import useSWR, { SWRConfig } from 'swr';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+type StoredFile = {
+  content?: string;
+  hash: string;
+  size: number;
+  dag?: string;
+};
+
+// A DAG directory on a server that writes a file only over the version
+// that the request names, as the files API does.
+const server = vi.hoisted(() => ({
+  canEdit: true,
+  pushEnabled: true,
+  files: new Map<string, StoredFile>(),
+  saves: 0,
+}));
+
+function reply(status: number, data?: unknown) {
+  const error =
+    status >= 400
+      ? { code: String(status), message: `HTTP ${status}` }
+      : undefined;
+  return { data, error, response: new Response(null, { status }) };
+}
+
+type Init = { params: { query: { path?: string; hash?: string } } };
+
+const client = {
+  GET: async (path: string, init: Init) => {
+    if (path === '/sync/config') {
+      return reply(200, {
+        enabled: !server.pushEnabled,
+        pushEnabled: server.pushEnabled,
+      });
+    }
+    const file = server.files.get(init.params.query.path ?? '');
+    return file ? reply(200, { ...file }) : reply(404);
+  },
+  PUT: async (
+    _: string,
+    init: Init & { body: { content: string; hash?: string } }
+  ) => {
+    const name = init.params.query.path ?? '';
+    const file = server.files.get(name);
+    if (file ? init.body.hash !== file.hash : init.body.hash) return reply(409);
+    server.saves += 1;
+    const hash = `saved-${server.saves}`;
+    server.files.set(name, {
+      content: init.body.content,
+      hash,
+      size: init.body.content.length,
+    });
+    return reply(200, { hash, created: !file });
+  },
+  DELETE: async (_: string, init: Init) => {
+    const name = init.params.query.path ?? '';
+    const file = server.files.get(name);
+    if (!file) return reply(404);
+    if (init.params.query.hash !== file.hash) return reply(409);
+    server.files.delete(name);
+    return reply(204);
+  },
+};
+
+vi.mock('@/hooks/api', () => ({
+  useClient: () => client,
+  useQuery: (path: string, init: Init | null) =>
+    useSWR(init && [path, JSON.stringify(init)], async () => {
+      const { data, error } = await client.GET(path, init!);
+      if (error) throw error;
+      return data;
+    }),
+}));
+
+vi.mock('@/contexts/AuthContext', () => ({
+  useCanWrite: () => server.canEdit,
+}));
+
+vi.mock('@/contexts/UserPreference', () => ({
+  useResolvedTheme: () => 'light',
+}));
+
+vi.mock('@/components/ui/simple-toast', () => ({
+  useSimpleToast: () => ({ showToast: vi.fn() }),
+}));
+
+// Monaco does not run in jsdom; a text area takes its place.
+vi.mock('../FileTextEditor', () => ({
+  default: ({
+    value,
+    readOnly,
+    label,
+    onChange,
+  }: {
+    value: string;
+    readOnly: boolean;
+    label: string;
+    onChange: (value: string) => void;
+  }) => (
+    <textarea
+      aria-label={label}
+      value={value}
+      readOnly={readOnly}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  ),
+}));
+
+import { FileEditor } from '../FileEditor';
+
+function renderEditor(path: string) {
+  render(
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <MemoryRouter>
+        <FileEditor path={path} />
+      </MemoryRouter>
+    </SWRConfig>
+  );
+}
+
+function put(path: string, content: string) {
+  server.saves += 1;
+  server.files.set(path, {
+    content,
+    hash: `saved-${server.saves}`,
+    size: content.length,
+  });
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  server.canEdit = true;
+  server.pushEnabled = true;
+  server.files.clear();
+  server.saves = 0;
+});
+
+describe('FileEditor', () => {
+  it('refuses a save that comes second and shows both versions', async () => {
+    const user = userEvent.setup();
+    put('scripts/load.sh', 'echo one\n');
+    renderEditor('scripts/load.sh');
+
+    const editor = await screen.findByRole('textbox', {
+      name: 'scripts/load.sh',
+    });
+    await user.type(editor, 'echo mine');
+    // Someone else saves first.
+    put('scripts/load.sh', 'echo theirs\n');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'scripts/load.sh changed on the server',
+    });
+    expect(dialog).toHaveTextContent('Saved version');
+    expect(dialog).toHaveTextContent('echo theirs');
+    expect(dialog).toHaveTextContent('Your changes');
+    expect(dialog).toHaveTextContent('echo mine');
+    expect(server.files.get('scripts/load.sh')?.content).toBe('echo theirs\n');
+
+    // Kept, the text replaces the version that is shown now.
+    await user.click(screen.getByRole('button', { name: 'Keep my changes' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(server.files.get('scripts/load.sh')?.content).toBe(
+        'echo one\necho mine'
+      )
+    );
+  });
+
+  it('shows only the size of a file over 1 MB', async () => {
+    server.files.set('data/big.csv', { hash: 'big', size: 2 * 1024 * 1024 });
+    renderEditor('data/big.csv');
+
+    expect(
+      await screen.findByText(
+        'The file is over 1 MB or is not text, so it does not open here. Size: 2.0 MB.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Save' })
+    ).not.toBeInTheDocument();
+  });
+
+  // Dagu loads no DAG from it, so it has no page of its own.
+  it('edits a YAML file that is no DAG', async () => {
+    const user = userEvent.setup();
+    put('scripts/config.yaml', 'retries: 1\n');
+    renderEditor('scripts/config.yaml');
+
+    const editor = await screen.findByRole('textbox', {
+      name: 'scripts/config.yaml',
+    });
+    await user.clear(editor);
+    await user.type(editor, 'retries: 2');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(server.files.get('scripts/config.yaml')?.content).toBe(
+        'retries: 2'
+      )
+    );
+    expect(screen.getByRole('status')).not.toHaveTextContent('Unsaved changes');
+  });
+
+  it('leaves a DAG to its own page', async () => {
+    server.files.set('etl.yaml', {
+      content: 'steps: []\n',
+      hash: 'dag',
+      size: 10,
+      dag: 'etl',
+    });
+    renderEditor('etl.yaml');
+
+    expect(
+      await screen.findByRole('textbox', { name: 'etl.yaml' })
+    ).toHaveAttribute('readonly');
+    expect(screen.getByRole('link', { name: 'Open the DAG' })).toHaveAttribute(
+      'href',
+      '/dags/etl'
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Save' })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Delete' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows no text to a viewer', async () => {
+    server.canEdit = false;
+    put('scripts/load.sh', 'TOKEN=secret\n');
+    renderEditor('scripts/load.sh');
+
+    expect(
+      screen.getByText(
+        'Only people who may edit DAGs can open the text of files.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/TOKEN/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Save' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('keeps the files read-only while Git sync only pulls', async () => {
+    server.pushEnabled = false;
+    put('scripts/load.sh', 'echo one\n');
+    renderEditor('scripts/load.sh');
+
+    expect(
+      await screen.findByText(
+        'Read-only: publishing is off, so files change only with a pull.'
+      )
+    ).toBeVisible();
+    expect(
+      screen.getByRole('textbox', { name: 'scripts/load.sh' })
+    ).toHaveAttribute('readonly');
+    expect(
+      screen.queryByRole('button', { name: 'Delete' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('deletes only the version that it shows', async () => {
+    const user = userEvent.setup();
+    put('scripts/old.sh', 'echo old\n');
+    renderEditor('scripts/old.sh');
+
+    await screen.findByRole('textbox', { name: 'scripts/old.sh' });
+    put('scripts/old.sh', 'echo new\n');
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(
+      within(
+        screen.getByRole('dialog', { name: 'Delete scripts/old.sh?' })
+      ).getByRole('button', {
+        name: 'Delete',
+      })
+    );
+
+    expect(
+      await screen.findByText(
+        'Someone saved scripts/old.sh after you opened it, so it was not deleted. Its new version shows now.'
+      )
+    ).toBeVisible();
+    expect(server.files.get('scripts/old.sh')?.content).toBe('echo new\n');
+  });
+});
