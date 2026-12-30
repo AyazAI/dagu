@@ -1,10 +1,17 @@
 // Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@/test/userEvent';
 import { MemoryRouter } from 'react-router-dom';
-import useSWR, { SWRConfig } from 'swr';
+import useSWR, { SWRConfig, useSWRConfig } from 'swr';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 type StoredFile = {
@@ -115,10 +122,20 @@ vi.mock('../FileTextEditor', () => ({
 
 import { FileEditor } from '../FileEditor';
 
+// Reads every query again, as the Refresh of the page does.
+let refresh: () => Promise<unknown> = async () => {};
+
+function Refresher() {
+  const { mutate } = useSWRConfig();
+  refresh = () => mutate(() => true);
+  return null;
+}
+
 function renderEditor(path: string) {
   render(
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
       <MemoryRouter>
+        <Refresher />
         <FileEditor path={path} />
       </MemoryRouter>
     </SWRConfig>
@@ -206,6 +223,89 @@ describe('FileEditor', () => {
         'echo one\necho two three'
       )
     );
+  });
+
+  it('keeps the text that was undone while a save ran', async () => {
+    const user = userEvent.setup();
+    put('scripts/load.sh', 'echo one\n');
+    renderEditor('scripts/load.sh');
+
+    const editor = await screen.findByRole('textbox', {
+      name: 'scripts/load.sh',
+    });
+    await user.type(editor, 'echo two');
+    let release = () => {};
+    server.hold = new Promise((resolve) => (release = resolve));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    // Undone to the version that the save replaces.
+    fireEvent.change(editor, { target: { value: 'echo one\n' } });
+    release();
+
+    await waitFor(() =>
+      expect(server.files.get('scripts/load.sh')?.content).toBe(
+        'echo one\necho two'
+      )
+    );
+    expect(editor).toHaveValue('echo one\n');
+    expect(screen.getByRole('status')).toHaveTextContent('Unsaved changes');
+  });
+
+  it('decides nothing when the dialog of a clash closes', async () => {
+    const user = userEvent.setup();
+    put('scripts/load.sh', 'echo one\n');
+    renderEditor('scripts/load.sh');
+
+    const editor = await screen.findByRole('textbox', {
+      name: 'scripts/load.sh',
+    });
+    await user.type(editor, 'echo mine');
+    put('scripts/load.sh', 'echo theirs\n');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('dialog', {
+      name: 'scripts/load.sh changed on the server',
+    });
+    await user.keyboard('{Escape}');
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    );
+    expect(editor).toHaveValue('echo one\necho mine');
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(
+      await screen.findByRole('dialog', {
+        name: 'scripts/load.sh changed on the server',
+      })
+    ).toHaveTextContent('echo theirs');
+    expect(server.files.get('scripts/load.sh')?.content).toBe('echo theirs\n');
+  });
+
+  it('keeps a draft over the version that the dialog showed', async () => {
+    const user = userEvent.setup();
+    put('scripts/load.sh', 'echo one\n');
+    renderEditor('scripts/load.sh');
+
+    const editor = await screen.findByRole('textbox', {
+      name: 'scripts/load.sh',
+    });
+    await user.type(editor, 'echo mine');
+    put('scripts/load.sh', 'echo theirs\n');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('dialog', {
+      name: 'scripts/load.sh changed on the server',
+    });
+    // A newer version comes in while the dialog shows the one before.
+    put('scripts/load.sh', 'echo newest\n');
+    await act(() => refresh());
+    await user.click(screen.getByRole('button', { name: 'Keep my changes' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(
+      await screen.findByRole('dialog', {
+        name: 'scripts/load.sh changed on the server',
+      })
+    ).toHaveTextContent('echo newest');
+    expect(server.files.get('scripts/load.sh')?.content).toBe('echo newest\n');
   });
 
   it('shows only the size of a file over 1 MB', async () => {
@@ -324,5 +424,33 @@ describe('FileEditor', () => {
       )
     ).toBeVisible();
     expect(server.files.get('scripts/old.sh')?.content).toBe('echo new\n');
+  });
+
+  it('deletes only the version that a draft was typed on', async () => {
+    const user = userEvent.setup();
+    put('scripts/load.sh', 'echo one\n');
+    renderEditor('scripts/load.sh');
+
+    const editor = await screen.findByRole('textbox', {
+      name: 'scripts/load.sh',
+    });
+    await user.type(editor, 'echo mine');
+    // Someone saves, and the page reads the file again.
+    put('scripts/load.sh', 'echo theirs\n');
+    await act(() => refresh());
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(
+      within(
+        screen.getByRole('dialog', { name: 'Delete scripts/load.sh?' })
+      ).getByRole('button', { name: 'Delete' })
+    );
+
+    expect(
+      await screen.findByRole('dialog', {
+        name: 'scripts/load.sh changed on the server',
+      })
+    ).toHaveTextContent('echo theirs');
+    expect(server.files.get('scripts/load.sh')?.content).toBe('echo theirs\n');
+    expect(editor).toHaveValue('echo one\necho mine');
   });
 });

@@ -166,7 +166,7 @@ function FileEditorBody({
       setClash({ kind: 'deleted' });
     } else if (data) {
       await query.mutate(data, { revalidate: false });
-      setClash({ kind: 'changed', theirs: data.content });
+      setClash({ kind: 'changed', hash: data.hash, theirs: data.content });
     } else {
       setFailure(
         getQueryErrorMessage(error, ts('The file could not be read.'))
@@ -224,8 +224,10 @@ function FileEditorBody({
     setBusy(true);
     setFailure(null);
     try {
+      // The version that the reader saw: the one that a draft was typed on.
+      const seen = draftRef.current ? draftRef.current.base : file.hash;
       const { error, response } = await client.DELETE('/files/content', {
-        params: { query: { ...params.query, hash: file.hash } },
+        params: { query: { ...params.query, hash: seen } },
       });
       if (response.status === 409) {
         setFailure(
@@ -234,7 +236,9 @@ function FileEditorBody({
             { path }
           )
         );
-        await query.mutate();
+        // A draft stays, beside the version that stood in the way.
+        if (draftRef.current) await findClash();
+        else await query.mutate();
         return;
       }
       // A file that is already gone is deleted as asked.
@@ -257,13 +261,13 @@ function FileEditorBody({
   };
 
   // The draft, with what was typed while the refused save ran, now
-  // replaces the version that stood in its way.
+  // replaces the version that the dialog showed.
   const keepMine = () => {
     const mine = draftRef.current;
     if (clash && mine) {
       setDraft({
         text: mine.text,
-        base: clash.kind === 'changed' ? file?.hash : undefined,
+        base: clash.kind === 'changed' ? clash.hash : undefined,
       });
     }
     setClash(null);
@@ -287,16 +291,19 @@ function FileEditorBody({
     stored.discard();
     setDraft({ text: offered.text, base: offered.baseSha256 });
     if (offered.baseSha256 !== file.hash) {
-      setClash({ kind: 'changed', theirs: text });
+      setClash({ kind: 'changed', hash: file.hash, theirs: text });
     }
   };
 
   const onChange = (value: string) => {
     if (!editable || !file) return;
     const base = draftRef.current ? draftRef.current.base : file.hash;
-    // Text back at the version it replaces is no change.
+    // Text back at the version it replaces is no change, unless a save is
+    // writing other text over that version.
     setDraft(
-      value === text && base === file.hash ? null : { text: value, base }
+      !busy && value === text && base === file.hash
+        ? null
+        : { text: value, base }
     );
   };
 
@@ -450,6 +457,7 @@ function FileEditorBody({
         mine={shown ?? ''}
         onKeepMine={keepMine}
         onTakeTheirs={takeTheirs}
+        onClose={() => setClash(null)}
       />
       <ConfirmDialog
         title={ts('Delete {path}?', { path })}
